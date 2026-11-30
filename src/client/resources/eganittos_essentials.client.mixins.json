@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "de.eganitto.essentials.mixin.client",
+	"compatibilityLevel": "JAVA_21",
+	"client": [
+		"GameRendererMixin",
+		"ScreenEffectRendererMixin",
+		"MouseHandlerMixin",
+		"ClientLevelMixin",
+		"LightmapMixin",
+		"GuiCrosshairMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

@@ -1,0 +1,36 @@
+{
+	"schemaVersion": 1,
+	"id": "eganittos_essentials",
+	"version": "${version}",
+	"name": "Eganitto's Essentials",
+	"description": "Moderner Minecraft 1.21.11 Fabric-Client mit durchsuchbarem Neon-Menü, frei wählbarem Keybind, integriertem Texturen-Paket-Designer (Pixel-Editor, Vorlagen & PNG-Import), HUD-Editor, Quick-Commands und legitimen PvP-/QoL-Modulen.",
+	"authors": [
+		"Eganitto"
+	],
+	"license": "MIT",
+	"icon": "assets/eganittos_essentials/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"de.eganitto.essentials.EganittosEssentialsClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "eganittos_essentials.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.18.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*",
+		"bauloo_styles": "*",
+		"invsee_quickcmd": "*",
+		"keymacro": "*"
+	}
+}
