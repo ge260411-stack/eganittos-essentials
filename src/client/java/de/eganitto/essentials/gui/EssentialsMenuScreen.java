@@ -29,10 +29,10 @@ import java.util.List;
 public class EssentialsMenuScreen extends Screen {
 	private enum MainTab {
 		MODULES("Module", "✦"),
-		STUDIO("Texturen-Studio", "✎"),
+		STUDIO("Texturen", "✎"),
 		HUD("HUD-Editor", "▦"),
-		COMMANDS("Quick-Cmds", "⌘"),
-		SETTINGS("Design & Tasten", "⚙");
+		COMMANDS("Commands", "⌘"),
+		SETTINGS("Design & Keys", "⚙");
 
 		final String label;
 		final String icon;
@@ -64,7 +64,7 @@ public class EssentialsMenuScreen extends Screen {
 
 	// Layout bounds
 	private int winX, winY, winW, winH;
-	private int sidebarW = 124;
+	private int sidebarW = 116;
 	private int contentX, contentY, contentW, contentH;
 
 	// Navigation & Search
@@ -74,10 +74,11 @@ public class EssentialsMenuScreen extends Screen {
 	private EditBox searchBox;
 	private int moduleScroll = 0;
 
-	// Toast feedback
+	// Toast & hover tooltip
 	private String toastMessage = "";
 	private long toastUntilMs = 0L;
 	private int toastColor = 0xFF22C55E;
+	private String pendingTooltip = null;
 
 	// Texture Studio state
 	private StudioSubTab studioSubTab = StudioSubTab.TARGETS;
@@ -91,7 +92,7 @@ public class EssentialsMenuScreen extends Screen {
 	private boolean paintingCanvas = false;
 	private int lineStartX = -1, lineStartY = -1;
 	private int hoverPixelX = -1, hoverPixelY = -1;
-	private int draggingColorSlider = -1; // 0=R, 1=G, 2=B, 3=A
+	private int draggingColorSlider = -1;
 	private EditBox packNameBox;
 	private List<Path> cachedImportFiles = List.of();
 
@@ -99,6 +100,7 @@ public class EssentialsMenuScreen extends Screen {
 	private int selectedCmdIndex = 0;
 	private EditBox cmdLabelBox;
 	private EditBox cmdTextBox;
+	private int cmdScroll = 0;
 
 	// Settings & Keybind state
 	private KeyMapping activeKeybind = null;
@@ -110,37 +112,50 @@ public class EssentialsMenuScreen extends Screen {
 		this.parent = parent;
 	}
 
+	/**
+	 * IMPORTANT (MC 1.21.11):
+	 * Screen.render() calls renderBackground() BEFORE rendering child widgets.
+	 * Because we draw our custom menu inside render() before super.render(),
+	 * leaving renderBackground() empty prevents Minecraft's full-screen blur shader
+	 * from blurring our menu text and making it unreadable!
+	 */
+	@Override
+	public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+		// Backdrop is rendered cleanly at the start of render().
+	}
+
 	@Override
 	protected void init() {
 		super.init();
 
-		this.winW = Math.min(this.width - 20, 640);
-		this.winH = Math.min(this.height - 20, 386);
+		this.winW = Math.min(this.width - 16, 650);
+		this.winH = Math.min(this.height - 16, 396);
 		this.winX = (this.width - this.winW) / 2;
 		this.winY = (this.height - this.winH) / 2;
 
-		this.sidebarW = Math.min(126, Math.max(106, this.winW / 5));
+		this.sidebarW = Math.min(120, Math.max(96, this.winW / 5));
 		this.contentX = this.winX + this.sidebarW + 8;
 		this.contentY = this.winY + 38;
 		this.contentW = this.winW - this.sidebarW - 16;
 		this.contentH = this.winH - 46;
 
-		// Global Search Bar
-		int searchW = Math.min(260, this.contentW - 40);
-		this.searchBox = new EditBox(this.font, this.contentX, this.winY + 11, searchW, 18, Component.literal("Suche"));
-		this.searchBox.setHint(Component.literal("§7Suchen (Module, Texturen, Vorlagen, Befehle)..."));
+		// Global Search Bar (sized so it never collides with badge or close button)
+		int searchW = Math.max(90, Math.min(240, this.contentW - 106));
+		this.searchBox = new EditBox(this.font, this.contentX, this.winY + 10, searchW, 18, Component.literal("Suche"));
+		this.searchBox.setHint(Component.literal("§7Suchen..."));
 		this.searchBox.setValue(this.searchQuery);
 		this.searchBox.setResponder(val -> {
 			this.searchQuery = val;
 			this.moduleScroll = 0;
 			this.studioListScroll = 0;
+			this.cmdScroll = 0;
 		});
 		addRenderableWidget(this.searchBox);
 
 		// Studio pack name EditBox
 		int rightColX = getStudioRightX();
 		int rightColW = getStudioRightW();
-		this.packNameBox = new EditBox(this.font, rightColX, this.contentY + this.contentH - 76, rightColW, 16, Component.literal("Packname"));
+		this.packNameBox = new EditBox(this.font, rightColX, this.contentY + this.contentH - 64, rightColW, 16, Component.literal("Packname"));
 		this.packNameBox.setMaxLength(36);
 		this.packNameBox.setValue(EssentialsConfig.get().activeCustomPack);
 		this.packNameBox.setResponder(val -> {
@@ -151,9 +166,13 @@ public class EssentialsMenuScreen extends Screen {
 		});
 		addRenderableWidget(this.packNameBox);
 
-		// Quick Command EditBoxes
-		int cmdEditY = this.contentY + this.contentH - 64;
-		this.cmdLabelBox = new EditBox(this.font, this.contentX + 6, cmdEditY + 14, 130, 18, Component.literal("Name"));
+		// Quick Command EditBoxes (responsive widths, zero overflow)
+		int cmdEditY = this.contentY + this.contentH - 46;
+		int labelW = Math.max(76, Math.min(115, this.contentW / 3 - 8));
+		int cmdX = this.contentX + labelW + 14;
+		int cmdW = Math.max(80, this.contentX + this.contentW - cmdX - 6);
+
+		this.cmdLabelBox = new EditBox(this.font, this.contentX + 6, cmdEditY + 18, labelW, 18, Component.literal("Name"));
 		this.cmdLabelBox.setMaxLength(24);
 		this.cmdLabelBox.setResponder(val -> {
 			EssentialsConfig cfg = EssentialsConfig.get();
@@ -164,7 +183,7 @@ public class EssentialsMenuScreen extends Screen {
 		});
 		addRenderableWidget(this.cmdLabelBox);
 
-		this.cmdTextBox = new EditBox(this.font, this.contentX + 144, cmdEditY + 14, Math.max(120, this.contentW - 220), 18, Component.literal("Befehl"));
+		this.cmdTextBox = new EditBox(this.font, cmdX, cmdEditY + 18, cmdW, 18, Component.literal("Befehl"));
 		this.cmdTextBox.setMaxLength(120);
 		this.cmdTextBox.setResponder(val -> {
 			EssentialsConfig cfg = EssentialsConfig.get();
@@ -256,21 +275,21 @@ public class EssentialsMenuScreen extends Screen {
 		this.toastUntilMs = System.currentTimeMillis() + 3400L;
 	}
 
-	// Studio column coordinates
+	// Studio column geometry
 	private int getStudioLeftW() {
-		return Math.min(152, Math.max(120, contentW / 3 - 10));
+		return Math.min(148, Math.max(104, (int) (contentW * 0.28f)));
 	}
 
 	private int getStudioRightW() {
-		return Math.min(156, Math.max(126, contentW / 3 - 6));
+		return Math.min(154, Math.max(116, (int) (contentW * 0.30f)));
 	}
 
 	private int getStudioCenterX() {
-		return contentX + getStudioLeftW() + 8;
+		return contentX + getStudioLeftW() + 6;
 	}
 
 	private int getStudioCenterW() {
-		return contentW - getStudioLeftW() - getStudioRightW() - 16;
+		return Math.max(96, contentW - getStudioLeftW() - getStudioRightW() - 12);
 	}
 
 	private int getStudioRightX() {
@@ -280,77 +299,83 @@ public class EssentialsMenuScreen extends Screen {
 	private int[] getCanvasRect() {
 		int cx = getStudioCenterX();
 		int cw = getStudioCenterW();
-		int maxSide = Math.min(cw - 8, contentH - 96);
+		int maxSide = Math.max(64, Math.min(cw - 6, contentH - 72));
 		int gridCount = canvas.getSize();
-		int cell = Math.max(4, maxSide / gridCount);
+		int cell = Math.max(2, maxSide / gridCount);
 		int side = cell * gridCount;
 		int rx = cx + (cw - side) / 2;
-		int ry = contentY + 20;
+		int ry = contentY + 18;
 		return new int[]{rx, ry, side, cell};
 	}
 
 	@Override
 	public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-		// Dim world backdrop
-		g.fill(0, 0, this.width, this.height, 0x88050811);
+		this.pendingTooltip = null;
+
+		// Clean crisp dark dim backdrop (NO blur shader over menu!)
+		g.fill(0, 0, this.width, this.height, 0x99040710);
 
 		// Main window frame
-		UiTheme.drawPanel(g, winX, winY, winW, winH, UiTheme.panelBg(), UiTheme.withAlpha(UiTheme.accent(), 160));
+		UiTheme.drawPanel(g, winX, winY, winW, winH, UiTheme.panelBg(), UiTheme.withAlpha(UiTheme.accent(), 180));
 		UiTheme.drawAccentTopBar(g, winX + 1, winY + 1, winW - 2);
 
 		// Sidebar background
 		g.fill(winX + 1, winY + 3, winX + sidebarW, winY + winH - 1, UiTheme.sidebarBg());
 		g.fill(winX + sidebarW, winY + 3, winX + sidebarW + 1, winY + winH - 1, UiTheme.borderSubtle());
 
-		// Sidebar Brand Header
-		g.drawString(this.font, "§lEGANITTO'S", winX + 12, winY + 12, UiTheme.accent(), true);
-		g.drawString(this.font, "Essentials 1.21.11", winX + 12, winY + 23, UiTheme.textMuted(), false);
-		g.fill(winX + 10, winY + 36, winX + sidebarW - 10, winY + 37, UiTheme.borderSubtle());
+		// Sidebar Brand Header (clipped safely)
+		int sbTextMax = sidebarW - 18;
+		g.drawString(this.font, UiTheme.clip(this.font, "EGANITTO'S", sbTextMax), winX + 10, winY + 10, UiTheme.accent(), true);
+		g.drawString(this.font, UiTheme.clip(this.font, "Essentials 1.21.11", sbTextMax), winX + 10, winY + 21, UiTheme.textMuted(), false);
+		g.fill(winX + 8, winY + 34, winX + sidebarW - 8, winY + 35, UiTheme.borderSubtle());
 
 		// Sidebar Navigation Tabs
-		int tabY = winY + 46;
+		int tabY = winY + 42;
 		for (MainTab tab : MainTab.values()) {
-			int tx = winX + 8;
-			int tw = sidebarW - 16;
-			int th = 24;
+			int tx = winX + 6;
+			int tw = sidebarW - 12;
+			int th = 22;
 			boolean active = (tab == activeTab);
 			boolean hov = UiTheme.isInside(mouseX, mouseY, tx, tabY, tw, th);
 			if (active) {
-				g.fill(tx, tabY, tx + tw, tabY + th, UiTheme.withAlpha(UiTheme.accent(), 42));
-				g.fill(tx, tabY + 3, tx + 3, tabY + th - 3, UiTheme.accent());
+				g.fill(tx, tabY, tx + tw, tabY + th, UiTheme.withAlpha(UiTheme.accent(), 52));
+				g.fill(tx, tabY + 2, tx + 3, tabY + th - 2, UiTheme.accent());
 			} else if (hov) {
 				g.fill(tx, tabY, tx + tw, tabY + th, 0x33FFFFFF);
 			}
-			int txtCol = active ? UiTheme.textPrimary() : (hov ? 0xFFE2E8F0 : UiTheme.textMuted());
-			g.drawString(this.font, tab.icon + " " + tab.label, tx + 8, tabY + 8, txtCol, active);
-			tabY += 28;
+			int txtCol = active ? 0xFFFFFFFF : (hov ? 0xFFE2E8F0 : UiTheme.textMuted());
+			String tabText = UiTheme.clip(this.font, tab.icon + " " + tab.label, tw - 10);
+			g.drawString(this.font, tabText, tx + 7, tabY + 7, txtCol, true);
+			tabY += 25;
 		}
 
-		// Sidebar bottom status pill
-		String menuKeyTxt = EganittosEssentialsClient.getOpenMenuKey().getTranslatedKeyMessage().getString();
-		g.fill(winX + 8, winY + winH - 36, winX + sidebarW - 8, winY + winH - 10, 0x88141A29);
-		g.drawString(this.font, "Menü-Taste:", winX + 13, winY + winH - 32, UiTheme.textMuted(), false);
-		g.drawString(this.font, menuKeyTxt, winX + 13, winY + winH - 21, UiTheme.accent(), true);
+		// Sidebar bottom status pill (only draw if enough vertical space below tabs)
+		if (winY + winH - 38 > tabY + 6) {
+			String menuKeyTxt = EganittosEssentialsClient.getOpenMenuKey().getTranslatedKeyMessage().getString();
+			g.fill(winX + 6, winY + winH - 34, winX + sidebarW - 6, winY + winH - 8, 0xAA141A29);
+			g.drawString(this.font, UiTheme.clip(this.font, "Menü-Taste:", sidebarW - 18), winX + 10, winY + winH - 30, UiTheme.textMuted(), false);
+			g.drawString(this.font, UiTheme.clip(this.font, menuKeyTxt, sidebarW - 18), winX + 10, winY + winH - 19, UiTheme.accent(), true);
+		}
 
 		// Top bar close button
 		int closeX = winX + winW - 26;
-		int closeY = winY + 11;
+		int closeY = winY + 10;
 		UiTheme.drawButton(g, this.font, closeX, closeY, 18, 18, "✕", UiTheme.isInside(mouseX, mouseY, closeX, closeY, 18, 18), false);
 
-		// Top bar active module count badge
+		// Active module badge (only if plenty of horizontal gap from searchBox)
 		long enabledCount = ModuleRegistry.all().stream().filter(ClientModule::isEnabled).count();
 		String badge = enabledCount + "/" + ModuleRegistry.all().size() + " aktiv";
 		int badgeW = this.font.width(badge) + 12;
 		int badgeX = closeX - badgeW - 6;
-		if (badgeX > this.contentX + 266) {
-			g.fill(badgeX, winY + 12, badgeX + badgeW, winY + 28, 0xAA162033);
-			g.drawString(this.font, badge, badgeX + 6, winY + 16, UiTheme.accent(), false);
+		if (this.searchBox != null && badgeX > this.searchBox.getX() + this.searchBox.getWidth() + 8) {
+			g.fill(badgeX, winY + 11, badgeX + badgeW, winY + 27, 0xCC162033);
+			g.drawString(this.font, badge, badgeX + 6, winY + 15, UiTheme.accent(), true);
 		}
 
 		// Top separator
-		g.fill(contentX, winY + 34, winX + winW - 8, winY + 35, UiTheme.borderSubtle());
+		g.fill(contentX, winY + 33, winX + winW - 8, winY + 34, UiTheme.borderSubtle());
 
-		// Active tab body
+		// Render active tab
 		switch (activeTab) {
 			case MODULES -> renderModulesTab(g, mouseX, mouseY);
 			case STUDIO -> renderStudioTab(g, mouseX, mouseY);
@@ -359,40 +384,53 @@ public class EssentialsMenuScreen extends Screen {
 			case SETTINGS -> renderSettingsTab(g, mouseX, mouseY);
 		}
 
-		// Render child EditBoxes on top
+		// Render EditBox child widgets sharply on top (renderBackground is no-op!)
 		super.render(g, mouseX, mouseY, partialTick);
 
 		// Toast notification banner
 		if (!toastMessage.isEmpty() && System.currentTimeMillis() < toastUntilMs) {
-			int tw = this.font.width(toastMessage) + 18;
+			String clippedToast = UiTheme.clip(this.font, toastMessage, winW - 28);
+			int tw = this.font.width(clippedToast) + 16;
 			int tx = winX + (winW - tw) / 2;
-			int ty = winY + winH - 24;
-			UiTheme.drawPanel(g, tx, ty, tw, 18, 0xF0101624, toastColor);
-			g.drawString(this.font, toastMessage, tx + 9, ty + 5, toastColor, true);
+			int ty = winY + winH - 22;
+			UiTheme.drawPanel(g, tx, ty, tw, 17, 0xF80C1220, toastColor);
+			g.drawString(this.font, clippedToast, tx + 8, ty + 4, toastColor, true);
+		}
+
+		// Hover tooltip on very top
+		if (pendingTooltip != null) {
+			UiTheme.drawTooltip(g, this.font, mouseX, mouseY, this.width, this.height, pendingTooltip);
 		}
 	}
 
 	// ==================== TAB 1: MODULES ====================
 
 	private void renderModulesTab(GuiGraphics g, int mouseX, int mouseY) {
-		// Category filter chips
+		// Responsive category chips
+		ClientModule.Category[] cats = ClientModule.Category.values();
+		int chipGap = 4;
+		int totalChipsW = 0;
+		for (ClientModule.Category c : cats) totalChipsW += this.font.width(c.label) + 14 + chipGap;
+		boolean compactChips = totalChipsW > contentW;
+
 		int chipX = contentX;
 		int chipY = contentY;
-		for (ClientModule.Category cat : ClientModule.Category.values()) {
-			int cw = this.font.width(cat.label) + 14;
+		int uniformW = (contentW - chipGap * (cats.length - 1)) / cats.length;
+		for (ClientModule.Category cat : cats) {
+			int cw = compactChips ? uniformW : (this.font.width(cat.label) + 14);
 			boolean active = (cat == activeModuleCat);
 			boolean hov = UiTheme.isInside(mouseX, mouseY, chipX, chipY, cw, 16);
 			UiTheme.drawButton(g, this.font, chipX, chipY, cw, 16, cat.label, hov, active);
-			chipX += cw + 5;
+			chipX += cw + chipGap;
 		}
 
 		List<ClientModule> modules = ModuleRegistry.filter(activeModuleCat, searchQuery);
 		int gridTop = contentY + 22;
 		int gridH = contentH - 24;
-		int cols = 2;
+		int cols = (contentW >= 340) ? 2 : 1;
 		int gap = 7;
-		int cardW = (contentW - gap) / cols;
-		int cardH = 54;
+		int cardW = (contentW - gap * (cols - 1)) / cols;
+		int cardH = 62;
 
 		int rows = (modules.size() + cols - 1) / cols;
 		int totalH = rows * (cardH + gap);
@@ -402,7 +440,8 @@ public class EssentialsMenuScreen extends Screen {
 		g.enableScissor(contentX - 2, gridTop, contentX + contentW + 2, gridTop + gridH);
 
 		if (modules.isEmpty()) {
-			g.drawCenteredString(this.font, "Keine Module für \"" + searchQuery + "\" gefunden.", contentX + contentW / 2, gridTop + 40, UiTheme.textMuted());
+			g.drawCenteredString(this.font, UiTheme.clip(this.font, "Keine Module für \"" + searchQuery + "\"", contentW - 12),
+				contentX + contentW / 2, gridTop + 36, UiTheme.textMuted());
 		}
 
 		for (int i = 0; i < modules.size(); i++) {
@@ -418,26 +457,28 @@ public class EssentialsMenuScreen extends Screen {
 			boolean enabled = m.isEnabled();
 			UiTheme.drawCard(g, cx, cy, cardW, cardH, hovered, enabled);
 
-			g.drawString(this.font, m.name, cx + 9, cy + 7, UiTheme.textPrimary(), true);
-			String catBadge = m.category.label;
-			g.drawString(this.font, catBadge, cx + 9, cy + 18, UiTheme.accent(), false);
+			// Row 1: Title (clipped cleanly away from toggle) + PillToggle
+			String title = UiTheme.clip(this.font, m.name, cardW - 48);
+			g.drawString(this.font, title, cx + 9, cy + 7, UiTheme.textPrimary(), true);
+			UiTheme.drawPillToggle(g, cx + cardW - 36, cy + 6, enabled);
 
-			// Toggle pill top-right
-			UiTheme.drawPillToggle(g, cx + cardW - 38, cy + 6, enabled);
+			// Row 2: Category badge
+			g.drawString(this.font, m.category.label, cx + 9, cy + 20, UiTheme.accent(), false);
 
-			// Clipped 1-line description
-			String desc = clipText(m.description, cardW - 18);
-			g.drawString(this.font, desc, cx + 9, cy + 30, UiTheme.textMuted(), false);
+			// Row 3: Description (clean 1-line clip, zero vertical collision)
+			String desc = UiTheme.clip(this.font, m.description, cardW - 18);
+			g.drawString(this.font, desc, cx + 9, cy + 32, UiTheme.textMuted(), false);
 
-			// Inline extra setting chip if present
+			// Row 4: Optional inline setting button (cleanly placed below description)
 			if (m.hasExtraOption()) {
-				String ex = m.getExtraLabel();
+				String ex = UiTheme.clip(this.font, m.getExtraLabel(), cardW - 26);
 				int exW = this.font.width(ex) + 10;
-				int exX = cx + cardW - exW - 8;
-				int exY = cy + 39;
-				boolean exHov = UiTheme.isInside(mouseX, mouseY, exX, exY, exW, 12);
-				g.fill(exX, exY, exX + exW, exY + 12, exHov ? UiTheme.withAlpha(UiTheme.accent(), 140) : 0xAA1E293B);
-				g.drawString(this.font, ex, exX + 5, exY + 2, 0xFFFFFFFF, false);
+				int exX = cx + 9;
+				int exY = cy + 45;
+				boolean exHov = UiTheme.isInside(mouseX, mouseY, exX, exY, exW, 13)
+					&& mouseY >= gridTop && mouseY < gridTop + gridH;
+				g.fill(exX, exY, exX + exW, exY + 13, exHov ? UiTheme.withAlpha(UiTheme.accent(), 160) : 0xCC1E293B);
+				g.drawString(this.font, ex, exX + 5, exY + 3, 0xFFFFFFFF, true);
 			}
 		}
 
@@ -454,7 +495,7 @@ public class EssentialsMenuScreen extends Screen {
 		int rightX = getStudioRightX();
 		int rightW = getStudioRightW();
 
-		// --- LEFT COLUMN: Subtabs (Ziele / Vorlagen / Import) ---
+		// --- LEFT COLUMN: Subtabs ---
 		int subW = (leftW - 4) / 3;
 		int sx = leftX;
 		for (StudioSubTab st : StudioSubTab.values()) {
@@ -469,14 +510,13 @@ public class EssentialsMenuScreen extends Screen {
 		UiTheme.drawPanel(g, leftX, listTop, leftW, listH, UiTheme.surfaceBg(), UiTheme.borderSubtle());
 
 		if (studioSubTab == StudioSubTab.TARGETS) {
-			// Category cycle bar
 			String catTxt = "Kat: " + studioCategory.label;
-			boolean catHov = UiTheme.isInside(mouseX, mouseY, leftX + 4, listTop + 4, leftW - 8, 15);
-			UiTheme.drawButton(g, this.font, leftX + 4, listTop + 4, leftW - 8, 15, catTxt, catHov, false);
+			boolean catHov = UiTheme.isInside(mouseX, mouseY, leftX + 4, listTop + 4, leftW - 8, 16);
+			UiTheme.drawButton(g, this.font, leftX + 4, listTop + 4, leftW - 8, 16, catTxt, catHov, false);
 
 			List<TextureTarget> targets = TextureTarget.filter(studioCategory, searchQuery);
-			int itemsTop = listTop + 23;
-			int itemsH = listH - 27;
+			int itemsTop = listTop + 24;
+			int itemsH = listH - 28;
 			int rowH = 18;
 			int maxScroll = Math.max(0, targets.size() * rowH - itemsH);
 			studioListScroll = Math.max(0, Math.min(maxScroll, studioListScroll));
@@ -486,85 +526,84 @@ public class EssentialsMenuScreen extends Screen {
 				TextureTarget t = targets.get(i);
 				int ry = itemsTop + i * rowH - studioListScroll;
 				if (ry + rowH < itemsTop || ry > itemsTop + itemsH) continue;
-				boolean sel = t == selectedTarget;
+				boolean sel = (t == selectedTarget);
 				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, rowH - 2)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
 				if (sel) {
-					g.fill(leftX + 4, ry, leftX + leftW - 4, ry + rowH - 2, UiTheme.withAlpha(UiTheme.accent(), 70));
+					g.fill(leftX + 4, ry, leftX + leftW - 4, ry + rowH - 2, UiTheme.withAlpha(UiTheme.accent(), 75));
 					g.fill(leftX + 4, ry, leftX + 6, ry + rowH - 2, UiTheme.accent());
 				} else if (hov) {
 					g.fill(leftX + 4, ry, leftX + leftW - 4, ry + rowH - 2, 0x33FFFFFF);
 				}
 				boolean custom = TexturePackManager.hasCustomTexture(t);
-				String prefix = custom ? "§a● §r" : "§7○ §r";
-				g.drawString(this.font, prefix + clipText(t.displayName, leftW - 24), leftX + 8, ry + 4, sel ? 0xFFFFFFFF : UiTheme.textPrimary(), false);
+				g.fill(leftX + 8, ry + 6, leftX + 12, ry + 10, custom ? UiTheme.success() : 0xFF64748B);
+				g.drawString(this.font, UiTheme.clip(this.font, t.displayName, leftW - 22), leftX + 16, ry + 4, sel ? 0xFFFFFFFF : UiTheme.textPrimary(), true);
 			}
 			g.disableScissor();
 		} else if (studioSubTab == StudioSubTab.TEMPLATES) {
-			// Style Packs + Single Templates
 			List<TextureTemplates.StylePreset> presets = TextureTemplates.presets();
 			List<TextureTemplates.SingleTemplate> singles = TextureTemplates.standaloneTemplates();
 
 			int itemsTop = listTop + 4;
 			int itemsH = listH - 8;
-			int totalH = 14 + presets.size() * 28 + 18 + singles.size() * 20;
+			int totalH = 16 + presets.size() * 28 + 20 + singles.size() * 20;
 			int maxScroll = Math.max(0, totalH - itemsH);
 			studioListScroll = Math.max(0, Math.min(maxScroll, studioListScroll));
 
 			g.enableScissor(leftX + 2, itemsTop, leftX + leftW - 2, itemsTop + itemsH);
 			int ry = itemsTop - studioListScroll;
-			g.drawString(this.font, "§bStyle-Packs (Komplett):", leftX + 6, ry + 2, UiTheme.accent(), false);
-			ry += 14;
+			g.drawString(this.font, UiTheme.clip(this.font, "Style-Packs (Set):", leftW - 12), leftX + 6, ry + 2, UiTheme.accent(), true);
+			ry += 15;
 			for (TextureTemplates.StylePreset p : presets) {
-				if (searchQuery != null && !searchQuery.isBlank()
+				if (!searchQuery.isBlank()
 					&& !p.name.toLowerCase().contains(searchQuery.toLowerCase())
 					&& !p.description.toLowerCase().contains(searchQuery.toLowerCase())) {
 					continue;
 				}
 				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, 24)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
-				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 24, hov ? 0xFF212B44 : 0xFF151C2E);
+				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 24, hov ? 0xFF232F4A : 0xFF151C2E);
 				g.fill(leftX + 4, ry, leftX + 8, ry + 24, p.primary);
-				g.drawString(this.font, clipText(p.name, leftW - 20), leftX + 12, ry + 3, 0xFFFFFFFF, true);
-				g.drawString(this.font, "Klick = Set anwenden", leftX + 12, ry + 14, UiTheme.textMuted(), false);
+				g.drawString(this.font, UiTheme.clip(this.font, p.name, leftW - 18), leftX + 12, ry + 3, 0xFFFFFFFF, true);
+				g.drawString(this.font, UiTheme.clip(this.font, "Klick = Set laden", leftW - 18), leftX + 12, ry + 14, UiTheme.textMuted(), false);
+				if (hov) pendingTooltip = p.name + ": " + p.description;
 				ry += 28;
 			}
 			ry += 4;
-			g.drawString(this.font, "§eVorlagen für Canvas:", leftX + 6, ry + 2, 0xFFFACC15, false);
-			ry += 14;
+			g.drawString(this.font, UiTheme.clip(this.font, "Einzelvorlagen:", leftW - 12), leftX + 6, ry + 2, 0xFFFACC15, true);
+			ry += 15;
 			for (TextureTemplates.SingleTemplate st : singles) {
-				if (searchQuery != null && !searchQuery.isBlank()
+				if (!searchQuery.isBlank()
 					&& !st.name.toLowerCase().contains(searchQuery.toLowerCase())
 					&& !st.categoryHint.toLowerCase().contains(searchQuery.toLowerCase())) {
 					continue;
 				}
 				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, 18)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
-				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 18, hov ? 0xFF212B44 : 0xFF131929);
-				g.drawString(this.font, clipText(st.name, leftW - 14), leftX + 8, ry + 5, UiTheme.textPrimary(), false);
+				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 18, hov ? 0xFF232F4A : 0xFF131929);
+				g.drawString(this.font, UiTheme.clip(this.font, st.name, leftW - 14), leftX + 8, ry + 5, UiTheme.textPrimary(), true);
 				ry += 20;
 			}
 			g.disableScissor();
 		} else {
-			// IMPORTS subtab
 			int btnY = listTop + 4;
 			int half = (leftW - 10) / 2;
 			UiTheme.drawButton(g, this.font, leftX + 4, btnY, half, 16, "Ordner", UiTheme.isInside(mouseX, mouseY, leftX + 4, btnY, half, 16), true);
-			UiTheme.drawButton(g, this.font, leftX + 6 + half, btnY, half, 16, "Refresh", UiTheme.isInside(mouseX, mouseY, leftX + 6 + half, btnY, half, 16), false);
+			UiTheme.drawButton(g, this.font, leftX + 6 + half, btnY, half, 16, "Neu", UiTheme.isInside(mouseX, mouseY, leftX + 6 + half, btnY, half, 16), false);
 
-			g.drawString(this.font, "§bTipp: §7PNG ins Fenster", leftX + 6, btnY + 21, UiTheme.textMuted(), false);
-			g.drawString(this.font, "§7ziehen (Drag & Drop)!", leftX + 6, btnY + 31, UiTheme.textMuted(), false);
+			g.drawString(this.font, UiTheme.clip(this.font, "PNG per Drag&Drop", leftW - 12), leftX + 6, btnY + 21, UiTheme.accent(), false);
+			g.drawString(this.font, UiTheme.clip(this.font, "ins Fenster ziehen!", leftW - 12), leftX + 6, btnY + 32, UiTheme.textMuted(), false);
 
-			int itemsTop = btnY + 44;
-			int itemsH = listH - 50;
+			int itemsTop = btnY + 46;
+			int itemsH = listH - 52;
 			int rowH = 18;
 			int maxScroll = Math.max(0, cachedImportFiles.size() * rowH - itemsH);
 			studioListScroll = Math.max(0, Math.min(maxScroll, studioListScroll));
 
 			g.enableScissor(leftX + 2, itemsTop, leftX + leftW - 2, itemsTop + itemsH);
 			if (cachedImportFiles.isEmpty()) {
-				g.drawString(this.font, "Keine PNGs im Ordner", leftX + 6, itemsTop + 8, UiTheme.textMuted(), false);
-				g.drawString(this.font, "imports/ gefunden.", leftX + 6, itemsTop + 20, UiTheme.textMuted(), false);
+				g.drawString(this.font, UiTheme.clip(this.font, "Keine PNGs in", leftW - 12), leftX + 6, itemsTop + 6, UiTheme.textMuted(), false);
+				g.drawString(this.font, UiTheme.clip(this.font, "imports/ gefunden.", leftW - 12), leftX + 6, itemsTop + 17, UiTheme.textMuted(), false);
 			} else {
 				for (int i = 0; i < cachedImportFiles.size(); i++) {
 					Path p = cachedImportFiles.get(i);
@@ -573,24 +612,24 @@ public class EssentialsMenuScreen extends Screen {
 					if (ry + rowH < itemsTop || ry > itemsTop + itemsH) continue;
 					boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, rowH - 2)
 						&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
-					g.fill(leftX + 4, ry, leftX + leftW - 4, ry + rowH - 2, hov ? 0xFF212B44 : 0xFF131929);
-					g.drawString(this.font, clipText(fname, leftW - 14), leftX + 7, ry + 4, UiTheme.textPrimary(), false);
+					g.fill(leftX + 4, ry, leftX + leftW - 4, ry + rowH - 2, hov ? 0xFF232F4A : 0xFF131929);
+					g.drawString(this.font, UiTheme.clip(this.font, fname, leftW - 14), leftX + 7, ry + 4, UiTheme.textPrimary(), true);
 				}
 			}
 			g.disableScissor();
 		}
 
 		// --- CENTER COLUMN: Pixel Canvas & Toolbar ---
-		String header = selectedTarget.displayName + (canvas.isDirty() ? " §e*" : "");
-		g.drawString(this.font, clipText(header, centerW - 36), centerX, contentY + 4, UiTheme.textPrimary(), true);
 		String resTag = canvas.getSize() + "x" + canvas.getSize();
-		g.drawString(this.font, resTag, centerX + centerW - this.font.width(resTag), contentY + 4, UiTheme.accent(), false);
+		int resW = this.font.width(resTag);
+		String header = selectedTarget.displayName + (canvas.isDirty() ? " *" : "");
+		g.drawString(this.font, UiTheme.clip(this.font, header, centerW - resW - 8), centerX, contentY + 4, UiTheme.textPrimary(), true);
+		g.drawString(this.font, resTag, centerX + centerW - resW, contentY + 4, UiTheme.accent(), true);
 
 		int[] rect = getCanvasRect();
 		int crx = rect[0], cry = rect[1], cside = rect[2], cell = rect[3];
 		int gridSize = canvas.getSize();
 
-		// Canvas border
 		UiTheme.drawPanel(g, crx - 2, cry - 2, cside + 4, cside + 4, 0xFF0A0D16, UiTheme.accent());
 
 		hoverPixelX = -1;
@@ -599,8 +638,7 @@ public class EssentialsMenuScreen extends Screen {
 			for (int px = 0; px < gridSize; px++) {
 				int x0 = crx + px * cell;
 				int y0 = cry + py * cell;
-				// Transparency checkerboard
-				int checker = ((px + py) & 1) == 0 ? 0xFF1F2636 : 0xFF171C28;
+				int checker = ((px + py) & 1) == 0 ? 0xFF202838 : 0xFF171D2A;
 				g.fill(x0, y0, x0 + cell, y0 + cell, checker);
 
 				int argb = canvas.getPixel(px, py);
@@ -609,8 +647,8 @@ public class EssentialsMenuScreen extends Screen {
 				}
 
 				if (EssentialsConfig.get().studioShowGrid && cell >= 6) {
-					g.fill(x0, y0, x0 + cell, y0 + 1, 0x22FFFFFF);
-					g.fill(x0, y0, x0 + 1, y0 + cell, 0x22FFFFFF);
+					g.fill(x0, y0, x0 + cell, y0 + 1, 0x24FFFFFF);
+					g.fill(x0, y0, x0 + 1, y0 + cell, 0x24FFFFFF);
 				}
 
 				if (mouseX >= x0 && mouseX < x0 + cell && mouseY >= y0 && mouseY < y0 + cell) {
@@ -620,13 +658,11 @@ public class EssentialsMenuScreen extends Screen {
 			}
 		}
 
-		// Mirror symmetry axis guide
 		if (mirrorX) {
 			int midX = crx + cside / 2;
-			g.fill(midX, cry, midX + 1, cry + cside, 0xAA00E5FF);
+			g.fill(midX, cry, midX + 1, cry + cside, 0xBB00E5FF);
 		}
 
-		// Hover highlight
 		if (hoverPixelX >= 0 && hoverPixelY >= 0) {
 			int hx = crx + hoverPixelX * cell;
 			int hy = cry + hoverPixelY * cell;
@@ -636,34 +672,46 @@ public class EssentialsMenuScreen extends Screen {
 			g.fill(hx + cell - 1, hy, hx + cell, hy + cell, 0xFFFFFFFF);
 		}
 
-		// Studio Tools row 1 (Drawing tools)
-		int toolY1 = cry + cside + 8;
+		// Studio Tools row 1 (Drawing tools with short labels + full tooltips!)
+		int toolY1 = cry + cside + 7;
 		TextureCanvas.Tool[] tools = TextureCanvas.Tool.values();
+		String[] shortToolLabels = {"Stift", "Radier", "Füll", "Pip.", "Linie"};
 		int tw1 = (centerW - (tools.length - 1) * 3) / tools.length;
 		int tx = centerX;
-		for (TextureCanvas.Tool tool : tools) {
+		for (int i = 0; i < tools.length; i++) {
+			TextureCanvas.Tool tool = tools[i];
 			boolean act = (tool == activeTool);
 			boolean hov = UiTheme.isInside(mouseX, mouseY, tx, toolY1, tw1, 16);
-			UiTheme.drawButton(g, this.font, tx, toolY1, tw1, 16, tool.label, hov, act);
+			UiTheme.drawButton(g, this.font, tx, toolY1, tw1, 16, shortToolLabels[i], hov, act);
+			if (hov) pendingTooltip = "Werkzeug: " + tool.label;
 			tx += tw1 + 3;
 		}
 
-		// Studio Tools row 2 (Mirror, Grid, Undo, Redo, 16/32, Vanilla, Clear)
+		// Studio Tools row 2 (Compact crisp labels + full tooltips!)
 		int toolY2 = toolY1 + 20;
-		String[] actions = {
-			mirrorX ? "Spiegel:AN" : "Spiegel",
+		String[] shortActions = {
+			mirrorX ? "Sym:AN" : "Sym",
 			"Undo",
 			"Redo",
-			canvas.getSize() == 16 ? "->32x" : "->16x",
-			"Vanilla",
-			"Leeren"
+			canvas.getSize() == 16 ? "32px" : "16px",
+			"Orig.",
+			"Leer"
 		};
-		int tw2 = (centerW - (actions.length - 1) * 3) / actions.length;
+		String[] actionTooltips = {
+			"Spiegel-Modus (horizontale Symmetrie)",
+			"Rückgängig (Strg+Z)",
+			"Wiederholen (Strg+Y)",
+			"Auflösung wechseln (16x16 / 32x32)",
+			"Original Minecraft-Textur laden",
+			"Leinwand komplett leeren"
+		};
+		int tw2 = (centerW - (shortActions.length - 1) * 3) / shortActions.length;
 		int ax = centerX;
-		for (int i = 0; i < actions.length; i++) {
+		for (int i = 0; i < shortActions.length; i++) {
 			boolean primary = (i == 0 && mirrorX);
 			boolean hov = UiTheme.isInside(mouseX, mouseY, ax, toolY2, tw2, 16);
-			UiTheme.drawButton(g, this.font, ax, toolY2, tw2, 16, actions[i], hov, primary);
+			UiTheme.drawButton(g, this.font, ax, toolY2, tw2, 16, shortActions[i], hov, primary);
+			if (hov) pendingTooltip = actionTooltips[i];
 			ax += tw2 + 3;
 		}
 
@@ -671,108 +719,123 @@ public class EssentialsMenuScreen extends Screen {
 		int ry = contentY;
 		int color = currentArgb();
 
-		// Color header + current swatch + live miniature preview
 		g.drawString(this.font, "Farbe", rightX, ry + 2, UiTheme.textPrimary(), true);
 		String hex = String.format("#%02X%02X%02X", colorR, colorG, colorB);
-		g.drawString(this.font, hex, rightX + rightW - this.font.width(hex), ry + 2, UiTheme.accent(), false);
-		ry += 14;
+		g.drawString(this.font, hex, rightX + rightW - this.font.width(hex), ry + 2, UiTheme.accent(), true);
+		ry += 13;
 
-		// Current color swatch + 3x live preview
-		g.fill(rightX, ry, rightX + 34, ry + 34, 0xFF1E293B);
-		g.fill(rightX + 2, ry + 2, rightX + 32, ry + 32, color);
+		// Current color swatch (28x28) + live preview (32x32)
+		g.fill(rightX, ry, rightX + 28, ry + 28, 0xFF28344B);
+		g.fill(rightX + 2, ry + 2, rightX + 26, ry + 26, color);
 
-		// Live 32x32 preview box next to swatch
-		int prevX = rightX + 42;
+		int prevX = rightX + 34;
 		int prevSize = 32;
-		g.fill(prevX - 1, ry, prevX + prevSize + 1, ry + prevSize + 2, 0xFF0A0D16);
-		int pScale = prevSize / gridSize;
+		g.fill(prevX - 1, ry - 1, prevX + prevSize + 1, ry + prevSize + 1, 0xFF0A0D16);
+		int pScale = Math.max(1, prevSize / gridSize);
 		for (int py = 0; py < gridSize; py++) {
 			for (int px = 0; px < gridSize; px++) {
 				int pCol = canvas.getPixel(px, py);
 				if ((pCol >>> 24) > 0) {
-					g.fill(prevX + px * pScale, ry + 1 + py * pScale, prevX + (px + 1) * pScale, ry + 1 + (py + 1) * pScale, pCol);
+					g.fill(prevX + px * pScale, ry + py * pScale, prevX + (px + 1) * pScale, ry + (py + 1) * pScale, pCol);
 				}
 			}
 		}
-		g.drawString(this.font, "Vorschau", prevX + prevSize + 6, ry + 6, UiTheme.textMuted(), false);
-		g.drawString(this.font, gridSize + "px", prevX + prevSize + 6, ry + 18, UiTheme.accent(), false);
-		ry += 40;
+		int infoX = prevX + prevSize + 6;
+		int infoMaxW = Math.max(16, rightX + rightW - infoX);
+		g.drawString(this.font, UiTheme.clip(this.font, "Live", infoMaxW), infoX, ry + 5, UiTheme.textMuted(), false);
+		g.drawString(this.font, UiTheme.clip(this.font, gridSize + "px", infoMaxW), infoX, ry + 17, UiTheme.accent(), true);
+		ry += 36;
 
 		// RGB + Alpha sliders
 		String[] chNames = {"R", "G", "B", "A"};
 		int[] chVals = {colorR, colorG, colorB, colorA};
 		for (int i = 0; i < 4; i++) {
-			boolean hov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 13);
-			UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 13, chNames[i], chVals[i] / 255.0f, String.valueOf(chVals[i]), hov);
-			ry += 15;
+			boolean hov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 12);
+			UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 12, chNames[i], chVals[i] / 255.0f, String.valueOf(chVals[i]), hov);
+			ry += 14;
 		}
 
 		ry += 3;
-		// 16 color swatches (2 rows x 8)
-		int swSize = (rightW - 7 * 2) / 8;
-		for (int i = 0; i < SWATCHES.length; i++) {
-			int colIdx = i % 8;
-			int rowIdx = i / 8;
-			int swx = rightX + colIdx * (swSize + 2);
-			int swy = ry + rowIdx * (swSize + 2);
-			boolean selected = (SWATCHES[i] == (0xFF000000 | (colorR << 16) | (colorG << 8) | colorB));
-			if (selected) {
-				g.fill(swx - 1, swy - 1, swx + swSize + 1, swy + swSize + 1, 0xFFFFFFFF);
+		// 16 color swatches (capped height so it NEVER overlaps packNameBox below!)
+		int packSectionTop = contentY + contentH - 76;
+		int maxSwatchH = Math.max(8, (packSectionTop - ry - 6) / 2);
+		int swSize = Math.min(13, Math.min(maxSwatchH, (rightW - 14) / 8));
+		if (swSize >= 6) {
+			for (int i = 0; i < SWATCHES.length; i++) {
+				int colIdx = i % 8;
+				int rowIdx = i / 8;
+				int swx = rightX + colIdx * (swSize + 2);
+				int swy = ry + rowIdx * (swSize + 2);
+				boolean selected = (SWATCHES[i] == (0xFF000000 | (colorR << 16) | (colorG << 8) | colorB));
+				if (selected) {
+					g.fill(swx - 1, swy - 1, swx + swSize + 1, swy + swSize + 1, 0xFFFFFFFF);
+				}
+				g.fill(swx, swy, swx + swSize, swy + swSize, SWATCHES[i]);
 			}
-			g.fill(swx, swy, swx + swSize, swy + swSize, SWATCHES[i]);
 		}
 
-		// Pack Manager bottom section (packNameBox sits at contentY + contentH - 76)
-		int pmY = contentY + contentH - 88;
-		g.drawString(this.font, "Pack-Name:", rightX, pmY, UiTheme.textMuted(), false);
+		// Pack Manager bottom section (packNameBox sits at contentY + contentH - 64)
+		g.drawString(this.font, "Pack-Name:", rightX, packSectionTop, UiTheme.textMuted(), false);
 
-		int saveY = contentY + contentH - 56;
+		int saveY = contentY + contentH - 44;
 		int halfW = (rightW - 4) / 2;
 		UiTheme.drawButton(g, this.font, rightX, saveY, halfW, 16, "Speichern", UiTheme.isInside(mouseX, mouseY, rightX, saveY, halfW, 16), false);
-		UiTheme.drawButton(g, this.font, rightX + halfW + 4, saveY, halfW, 16, "ZIP Export", UiTheme.isInside(mouseX, mouseY, rightX + halfW + 4, saveY, halfW, 16), false);
+		UiTheme.drawButton(g, this.font, rightX + halfW + 4, saveY, halfW, 16, "ZIP", UiTheme.isInside(mouseX, mouseY, rightX + halfW + 4, saveY, halfW, 16), false);
 
-		int applyY = contentY + contentH - 36;
-		UiTheme.drawButton(g, this.font, rightX, applyY, rightW, 20, "Anwenden & Live-Reload", UiTheme.isInside(mouseX, mouseY, rightX, applyY, rightW, 20), true);
+		int applyY = contentY + contentH - 24;
+		UiTheme.drawButton(g, this.font, rightX, applyY, rightW, 20, "Anwenden & Reload", UiTheme.isInside(mouseX, mouseY, rightX, applyY, rightW, 20), true);
 	}
 
 	// ==================== TAB 3: HUD EDITOR ====================
 
 	private void renderHudTab(GuiGraphics g, int mouseX, int mouseY) {
 		g.drawString(this.font, "HUD-Layout & Elemente", contentX, contentY + 2, UiTheme.textPrimary(), true);
-		g.drawString(this.font, "Verschiebe alle HUD-Anzeigen frei per Drag & Drop über das Spielfeld.", contentX, contentY + 15, UiTheme.textMuted(), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Verschiebe alle HUD-Anzeigen frei per Drag & Drop.", contentW), contentX, contentY + 15, UiTheme.textMuted(), false);
 
-		int openX = contentX;
-		int openY = contentY + 34;
-		UiTheme.drawButton(g, this.font, openX, openY, 210, 24, "Interaktiven HUD-Editor öffnen", UiTheme.isInside(mouseX, mouseY, openX, openY, 210, 24), true);
+		int btnGap = 8;
+		int btn1W = Math.min(206, (contentW - btnGap) / 2 + 16);
+		int btn2W = Math.max(90, contentW - btn1W - btnGap);
+		int openY = contentY + 32;
+		UiTheme.drawButton(g, this.font, contentX, openY, btn1W, 22, "HUD-Editor öffnen", UiTheme.isInside(mouseX, mouseY, contentX, openY, btn1W, 22), true);
+		UiTheme.drawButton(g, this.font, contentX + btn1W + btnGap, openY, btn2W, 22, "Reset Positionen", UiTheme.isInside(mouseX, mouseY, contentX + btn1W + btnGap, openY, btn2W, 22), false);
 
-		int resetX = openX + 218;
-		UiTheme.drawButton(g, this.font, resetX, openY, 150, 24, "Positionen zurücksetzen", UiTheme.isInside(mouseX, mouseY, resetX, openY, 150, 24), false);
-
-		// Quick toggle list for HUD widgets
 		List<ClientModule> hudMods = ModuleRegistry.filter(ClientModule.Category.HUD, searchQuery);
-		int y = contentY + 72;
-		int cols = 2;
-		int gap = 8;
-		int cw = (contentW - gap) / cols;
+		int listTop = contentY + 64;
+		int listH = contentH - 66;
+		int cols = (contentW >= 320) ? 2 : 1;
+		int gap = 7;
+		int cw = (contentW - gap * (cols - 1)) / cols;
+
+		g.enableScissor(contentX - 2, listTop, contentX + contentW + 2, listTop + listH);
 		for (int i = 0; i < hudMods.size(); i++) {
 			ClientModule m = hudMods.get(i);
 			int cx = contentX + (i % cols) * (cw + gap);
-			int cy = y + (i / cols) * 34;
-			boolean hov = UiTheme.isInside(mouseX, mouseY, cx, cy, cw, 28);
-			UiTheme.drawCard(g, cx, cy, cw, 28, hov, m.isEnabled());
-			g.drawString(this.font, m.name, cx + 10, cy + 10, UiTheme.textPrimary(), true);
-			UiTheme.drawPillToggle(g, cx + cw - 38, cy + 7, m.isEnabled());
+			int cy = listTop + (i / cols) * 33;
+			if (cy + 27 > listTop + listH) break;
+			boolean hov = UiTheme.isInside(mouseX, mouseY, cx, cy, cw, 27);
+			UiTheme.drawCard(g, cx, cy, cw, 27, hov, m.isEnabled());
+			g.drawString(this.font, UiTheme.clip(this.font, m.name, cw - 46), cx + 9, cy + 9, UiTheme.textPrimary(), true);
+			UiTheme.drawPillToggle(g, cx + cw - 36, cy + 7, m.isEnabled());
 		}
+		g.disableScissor();
 	}
 
 	// ==================== TAB 4: QUICK COMMANDS ====================
 
 	private void renderCommandsTab(GuiGraphics g, int mouseX, int mouseY) {
 		EssentialsConfig cfg = EssentialsConfig.get();
-		g.drawString(this.font, "Quick-Commands (inspiriert von Invsee QuickCmd)", contentX, contentY + 2, UiTheme.textPrimary(), true);
-		g.drawString(this.font, "Nutze {player} als Platzhalter für den Spieler im Fadenkreuz.", contentX, contentY + 14, UiTheme.textMuted(), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Quick-Commands (wie Invsee QuickCmd)", contentW), contentX, contentY + 2, UiTheme.textPrimary(), true);
+		g.drawString(this.font, UiTheme.clip(this.font, "Platzhalter {player} = Spieler im Fadenkreuz.", contentW), contentX, contentY + 14, UiTheme.textMuted(), false);
 
-		int listY = contentY + 30;
+		int listTop = contentY + 28;
+		int editY = contentY + contentH - 46;
+		int listH = Math.max(40, editY - listTop - 6);
+		int rowStep = 31;
+		int maxScroll = Math.max(0, cfg.quickCommands.size() * rowStep - listH);
+		cmdScroll = Math.max(0, Math.min(maxScroll, cmdScroll));
+
+		g.enableScissor(contentX - 2, listTop, contentX + contentW + 2, listTop + listH);
+		int drawIdx = 0;
 		for (int i = 0; i < cfg.quickCommands.size(); i++) {
 			EssentialsConfig.QuickCommandEntry entry = cfg.quickCommands.get(i);
 			if (!searchQuery.isBlank()
@@ -780,112 +843,162 @@ public class EssentialsMenuScreen extends Screen {
 				&& !entry.command.toLowerCase().contains(searchQuery.toLowerCase())) {
 				continue;
 			}
-			int ry = listY + i * 32;
-			if (ry + 28 > contentY + contentH - 72) break;
+			int ry = listTop + drawIdx * rowStep - cmdScroll;
+			drawIdx++;
+			if (ry + 27 < listTop || ry > listTop + listH) continue;
+
 			boolean sel = (i == selectedCmdIndex);
-			boolean hov = UiTheme.isInside(mouseX, mouseY, contentX, ry, contentW, 28);
-			UiTheme.drawCard(g, contentX, ry, contentW, 28, hov || sel, entry.enabled);
+			boolean hov = UiTheme.isInside(mouseX, mouseY, contentX, ry, contentW, 27)
+				&& mouseY >= listTop && mouseY < listTop + listH;
+			UiTheme.drawCard(g, contentX, ry, contentW, 27, hov || sel, entry.enabled);
 
-			String slotBadge = (i < 4) ? ("Taste " + (i + 1)) : "Menü";
-			g.drawString(this.font, "§b[" + slotBadge + "] §f" + entry.label, contentX + 10, ry + 5, UiTheme.textPrimary(), true);
-			g.drawString(this.font, clipText(entry.command, contentW - 150), contentX + 10, ry + 16, UiTheme.textMuted(), false);
+			String slotBadge = (i < 4) ? ("T" + (i + 1)) : "Menü";
+			int textMax = Math.max(60, contentW - 104);
+			g.drawString(this.font, UiTheme.clip(this.font, "[" + slotBadge + "] " + entry.label, textMax), contentX + 9, ry + 4, UiTheme.textPrimary(), true);
+			g.drawString(this.font, UiTheme.clip(this.font, entry.command, textMax), contentX + 9, ry + 15, UiTheme.textMuted(), false);
 
-			int testX = contentX + contentW - 94;
-			UiTheme.drawButton(g, this.font, testX, ry + 6, 48, 16, "Starten", UiTheme.isInside(mouseX, mouseY, testX, ry + 6, 48, 16), sel);
-			UiTheme.drawPillToggle(g, contentX + contentW - 38, ry + 7, entry.enabled);
+			int testX = contentX + contentW - 90;
+			UiTheme.drawButton(g, this.font, testX, ry + 5, 46, 17, "Start", UiTheme.isInside(mouseX, mouseY, testX, ry + 5, 46, 17), sel);
+			UiTheme.drawPillToggle(g, contentX + contentW - 36, ry + 7, entry.enabled);
 		}
+		g.disableScissor();
 
-		// Bottom editor bar for selected command
-		int editY = contentY + contentH - 64;
+		// Bottom editor bar (aligned cleanly with cmdLabelBox & cmdTextBox)
+		int labelW = Math.max(76, Math.min(115, this.contentW / 3 - 8));
+		int cmdX = this.contentX + labelW + 14;
 		UiTheme.drawPanel(g, contentX, editY, contentW, 42, UiTheme.surfaceBg(), UiTheme.accent());
-		g.drawString(this.font, "Name (Slot " + (selectedCmdIndex + 1) + "):", contentX + 6, editY + 3, UiTheme.textMuted(), false);
-		g.drawString(this.font, "Befehl (z. B. /invsee {player}):", contentX + 144, editY + 3, UiTheme.textMuted(), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Name (Slot " + (selectedCmdIndex + 1) + "):", labelW), contentX + 6, editY + 5, UiTheme.textMuted(), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Befehl (/invsee {player}):", Math.max(60, contentX + contentW - cmdX - 6)), cmdX, editY + 5, UiTheme.textMuted(), false);
 	}
 
 	// ==================== TAB 5: DESIGN & TASTEN ====================
 
 	private void renderSettingsTab(GuiGraphics g, int mouseX, int mouseY) {
 		EssentialsConfig cfg = EssentialsConfig.get();
-		int leftW = (contentW - 12) / 2;
-		int rightX = contentX + leftW + 12;
-		int rightW = contentW - leftW - 12;
+		int leftW = (contentW - 10) / 2;
+		int rightX = contentX + leftW + 10;
+		int rightW = contentW - leftW - 10;
 
-		// Left: Keybinds
-		g.drawString(this.font, "Tastenbelegungen (Klick + Taste)", contentX, contentY + 2, UiTheme.textPrimary(), true);
-		g.drawString(this.font, activeKeybind != null ? "§eDrücke beliebige Taste oder Maustaste (ESC = Löschen)" : "§7Menü-Taste & Shortcuts direkt hier änderbar", contentX, contentY + 14, UiTheme.textMuted(), false);
+		// Left: Keybinds (two-sided layout: action name left, key badge right — NEVER overlaps!)
+		g.drawString(this.font, UiTheme.clip(this.font, "Tastenbelegungen", leftW), contentX, contentY + 2, UiTheme.textPrimary(), true);
+		String hint = activeKeybind != null ? "§eTaste/Maus drücken (ESC=Aus)" : "Klick zum Ändern";
+		g.drawString(this.font, UiTheme.clip(this.font, hint, leftW), contentX, contentY + 13, activeKeybind != null ? 0xFFFACC15 : UiTheme.textMuted(), false);
 
 		KeyMapping[] bindings = getAllKeyMappings();
-		int ky = contentY + 28;
-		for (KeyMapping km : bindings) {
-			if (ky + 20 > contentY + contentH) break;
-			String actionName = Component.translatable(km.getName()).getString();
-			String keyStr = (activeKeybind == km)
-				? "§e> Taste drücken <"
-				: (km.isUnbound() ? "§7Nicht belegt" : "§b" + km.getTranslatedKeyMessage().getString());
-			boolean hov = UiTheme.isInside(mouseX, mouseY, contentX, ky, leftW - 24, 19);
-			UiTheme.drawButton(g, this.font, contentX, ky, leftW - 24, 19, actionName + ": " + keyStr, hov, activeKeybind == km);
+		String[] shortKeyNames = {
+			"Menü öffnen",
+			"Toggle Sprint",
+			"Smooth Zoom",
+			"Fullbright",
+			"Quick-Cmd 1",
+			"Quick-Cmd 2",
+			"Quick-Cmd 3",
+			"Quick-Cmd 4"
+		};
 
-			int clrX = contentX + leftW - 21;
-			UiTheme.drawButton(g, this.font, clrX, ky, 21, 19, "✕", UiTheme.isInside(mouseX, mouseY, clrX, ky, 21, 19), false);
-			ky += 23;
+		int listTop = contentY + 26;
+		int listH = contentH - 28;
+		int rowStep = 22;
+		int maxScroll = Math.max(0, bindings.length * rowStep - listH);
+		settingsScroll = Math.max(0, Math.min(maxScroll, settingsScroll));
+
+		g.enableScissor(contentX - 2, listTop, contentX + leftW + 2, listTop + listH);
+		for (int i = 0; i < bindings.length; i++) {
+			KeyMapping km = bindings[i];
+			int ky = listTop + i * rowStep - settingsScroll;
+			if (ky + 19 < listTop || ky > listTop + listH) continue;
+
+			int btnW = leftW - 22;
+			boolean isEditing = (activeKeybind == km);
+			boolean hov = UiTheme.isInside(mouseX, mouseY, contentX, ky, btnW, 19)
+				&& mouseY >= listTop && mouseY < listTop + listH;
+
+			int bg = isEditing ? UiTheme.withAlpha(UiTheme.accentSecondary(), 230) : (hov ? 0xFF25324D : 0xFF171E30);
+			int border = isEditing ? UiTheme.accent() : (hov ? UiTheme.withAlpha(UiTheme.accent(), 200) : UiTheme.borderSubtle());
+			g.fill(contentX, ky, contentX + btnW, ky + 19, bg);
+			g.fill(contentX, ky, contentX + btnW, ky + 1, border);
+			g.fill(contentX, ky + 18, contentX + btnW, ky + 19, border);
+			g.fill(contentX, ky, contentX + 1, ky + 19, border);
+			g.fill(contentX + btnW - 1, ky, contentX + btnW, ky + 19, border);
+
+			String keyStr = isEditing ? "..." : (km.isUnbound() ? "Aus" : km.getTranslatedKeyMessage().getString());
+			String clippedKey = UiTheme.clip(this.font, keyStr, Math.max(24, btnW / 3));
+			int kw = this.font.width(clippedKey);
+			int nameMaxW = Math.max(30, btnW - kw - 14);
+			String clippedName = UiTheme.clip(this.font, shortKeyNames[i], nameMaxW);
+
+			g.drawString(this.font, clippedName, contentX + 5, ky + 6, UiTheme.textPrimary(), true);
+			g.drawString(this.font, clippedKey, contentX + btnW - kw - 5, ky + 6, isEditing ? 0xFFFACC15 : (km.isUnbound() ? UiTheme.textMuted() : UiTheme.accent()), true);
+
+			int clrX = contentX + leftW - 19;
+			UiTheme.drawButton(g, this.font, clrX, ky, 19, 19, "✕", UiTheme.isInside(mouseX, mouseY, clrX, ky, 19, 19), false);
 		}
+		g.disableScissor();
 
-		// Right: Theme Accent, Opacity, HUD Styling, Companion Mods
+		// Right: Accent Color, Opacity, HUD options, Companion Mods
 		int ry = contentY + 2;
 		g.drawString(this.font, "Akzentfarbe", rightX, ry, UiTheme.textPrimary(), true);
-		ry += 14;
+		ry += 13;
 
 		EssentialsConfig.ThemeAccent[] themes = EssentialsConfig.ThemeAccent.values();
-		int tw = (rightW - 10) / 3;
+		int tw = (rightW - 8) / 3;
 		for (int i = 0; i < themes.length; i++) {
 			int col = i % 3;
 			int row = i / 3;
-			int tx = rightX + col * (tw + 5);
-			int ty = ry + row * 22;
+			int tx = rightX + col * (tw + 4);
+			int ty = ry + row * 20;
 			boolean sel = (themes[i] == cfg.accent);
-			boolean hov = UiTheme.isInside(mouseX, mouseY, tx, ty, tw, 18);
-			g.fill(tx, ty, tx + tw, ty + 18, sel ? UiTheme.withAlpha(themes[i].primary, 90) : (hov ? 0xFF222D45 : 0xFF141B2D));
-			g.fill(tx, ty, tx + 4, ty + 18, themes[i].primary);
+			boolean hov = UiTheme.isInside(mouseX, mouseY, tx, ty, tw, 17);
+			g.fill(tx, ty, tx + tw, ty + 17, sel ? UiTheme.withAlpha(themes[i].primary, 95) : (hov ? 0xFF232F4A : 0xFF141B2D));
+			g.fill(tx, ty, tx + 4, ty + 17, themes[i].primary);
 			if (sel) {
 				g.fill(tx, ty, tx + tw, ty + 1, themes[i].primary);
-				g.fill(tx, ty + 17, tx + tw, ty + 18, themes[i].primary);
+				g.fill(tx, ty + 16, tx + tw, ty + 17, themes[i].primary);
 			}
-			g.drawString(this.font, clipText(themes[i].displayName, tw - 10), tx + 8, ty + 5, 0xFFFFFFFF, false);
+			g.drawString(this.font, UiTheme.clip(this.font, themes[i].displayName, tw - 9), tx + 7, ty + 5, 0xFFFFFFFF, true);
 		}
-		ry += 50;
+		ry += 44;
 
 		// Opacity slider
 		float normOp = (cfg.menuOpacity - 0.55f) / 0.45f;
-		boolean opHov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 18);
-		UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 18, "Menü-Deckkraft", normOp, Math.round(cfg.menuOpacity * 100) + "%", opHov);
+		boolean opHov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 17);
+		UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 17, "Deckkraft", normOp, Math.round(cfg.menuOpacity * 100) + "%", opHov);
+		ry += 21;
+
+		// HUD toggles side by side to save vertical space
+		int halfR = (rightW - 4) / 2;
+		UiTheme.drawButton(g, this.font, rightX, ry, halfR, 17, "HUD-BG: " + (cfg.hudBackground ? "AN" : "AUS"),
+			UiTheme.isInside(mouseX, mouseY, rightX, ry, halfR, 17), cfg.hudBackground);
+		UiTheme.drawButton(g, this.font, rightX + halfR + 4, ry, halfR, 17, "Schatten: " + (cfg.hudShadow ? "AN" : "AUS"),
+			UiTheme.isInside(mouseX, mouseY, rightX + halfR + 4, ry, halfR, 17), cfg.hudShadow);
 		ry += 24;
 
-		// HUD background & shadow toggles
-		UiTheme.drawButton(g, this.font, rightX, ry, rightW, 18, "HUD-Hintergrund: " + (cfg.hudBackground ? "§aAN" : "§cAUS"),
-			UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 18), false);
-		ry += 22;
-		UiTheme.drawButton(g, this.font, rightX, ry, rightW, 18, "HUD-Textschatten: " + (cfg.hudShadow ? "§aAN" : "§cAUS"),
-			UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 18), false);
-		ry += 28;
-
-		// Companion Mods Detection Panel
-		g.drawString(this.font, "Erkannte Begleit-Mods", rightX, ry, UiTheme.textPrimary(), true);
-		ry += 13;
-		String[][] companions = {
-			{"bauloo_styles", "Bauloo Styles"},
-			{"invsee_quickcmd", "Invsee QuickCmd"},
-			{"keymacro", "Keymacro"},
-			{"modmenu", "Mod Menu"},
-			{"sodium", "Sodium"}
-		};
-		UiTheme.drawPanel(g, rightX, ry, rightW, companions.length * 14 + 8, UiTheme.surfaceBg(), UiTheme.borderSubtle());
-		int my = ry + 5;
-		for (String[] pair : companions) {
-			boolean loaded = FabricLoader.getInstance().isModLoaded(pair[0]);
-			g.drawString(this.font, pair[1], rightX + 8, my, UiTheme.textPrimary(), false);
-			String status = loaded ? "§aAktiv" : "§7Optional";
-			g.drawString(this.font, status, rightX + rightW - this.font.width(status) - 8, my, 0xFFFFFFFF, false);
-			my += 14;
+		// Companion Mods panel (clipped to remaining height!)
+		int availH = (contentY + contentH) - ry;
+		if (availH >= 36) {
+			g.drawString(this.font, UiTheme.clip(this.font, "Begleit-Mods", rightW), rightX, ry, UiTheme.textPrimary(), true);
+			ry += 12;
+			int boxH = Math.min(76, (contentY + contentH) - ry - 2);
+			UiTheme.drawPanel(g, rightX, ry, rightW, boxH, UiTheme.surfaceBg(), UiTheme.borderSubtle());
+			String[][] companions = {
+				{"bauloo_styles", "Bauloo Styles"},
+				{"invsee_quickcmd", "Invsee QuickCmd"},
+				{"keymacro", "Keymacro"},
+				{"modmenu", "Mod Menu"},
+				{"sodium", "Sodium"}
+			};
+			g.enableScissor(rightX + 2, ry + 2, rightX + rightW - 2, ry + boxH - 2);
+			int my = ry + 4;
+			for (String[] pair : companions) {
+				if (my + 11 > ry + boxH) break;
+				boolean loaded = FabricLoader.getInstance().isModLoaded(pair[0]);
+				String status = loaded ? "Aktiv" : "Optional";
+				int sw = this.font.width(status);
+				g.drawString(this.font, UiTheme.clip(this.font, pair[1], rightW - sw - 18), rightX + 6, my, UiTheme.textPrimary(), false);
+				g.drawString(this.font, status, rightX + rightW - sw - 6, my, loaded ? UiTheme.success() : UiTheme.textMuted(), true);
+				my += 13;
+			}
+			g.disableScissor();
 		}
 	}
 
@@ -907,31 +1020,28 @@ public class EssentialsMenuScreen extends Screen {
 		double mx = event.x();
 		double my = event.y();
 
-		// Active keybind capture (mouse button)
 		if (this.activeKeybind != null) {
 			applyKeybind(this.activeKeybind, InputConstants.Type.MOUSE.getOrCreate(event.button()));
 			return true;
 		}
 
-		// Close button
-		if (UiTheme.isInside(mx, my, winX + winW - 26, winY + 11, 18, 18)) {
+		if (UiTheme.isInside(mx, my, winX + winW - 26, winY + 10, 18, 18)) {
 			onClose();
 			return true;
 		}
 
 		// Sidebar tabs
-		int tabY = winY + 46;
+		int tabY = winY + 42;
 		for (MainTab tab : MainTab.values()) {
-			if (UiTheme.isInside(mx, my, winX + 8, tabY, sidebarW - 16, 24)) {
+			if (UiTheme.isInside(mx, my, winX + 6, tabY, sidebarW - 12, 22)) {
 				this.activeTab = tab;
 				this.activeKeybind = null;
 				updateWidgetVisibility();
 				return true;
 			}
-			tabY += 28;
+			tabY += 25;
 		}
 
-		// Let EditBoxes handle clicks inside themselves first
 		if (super.mouseClicked(event, doubleClick)) {
 			return true;
 		}
@@ -946,17 +1056,23 @@ public class EssentialsMenuScreen extends Screen {
 	}
 
 	private boolean handleModulesClick(double mx, double my) {
-		// Category chips
+		ClientModule.Category[] cats = ClientModule.Category.values();
+		int chipGap = 4;
+		int totalChipsW = 0;
+		for (ClientModule.Category c : cats) totalChipsW += this.font.width(c.label) + 14 + chipGap;
+		boolean compactChips = totalChipsW > contentW;
+		int uniformW = (contentW - chipGap * (cats.length - 1)) / cats.length;
+
 		int chipX = contentX;
 		int chipY = contentY;
-		for (ClientModule.Category cat : ClientModule.Category.values()) {
-			int cw = this.font.width(cat.label) + 14;
+		for (ClientModule.Category cat : cats) {
+			int cw = compactChips ? uniformW : (this.font.width(cat.label) + 14);
 			if (UiTheme.isInside(mx, my, chipX, chipY, cw, 16)) {
 				this.activeModuleCat = cat;
 				this.moduleScroll = 0;
 				return true;
 			}
-			chipX += cw + 5;
+			chipX += cw + chipGap;
 		}
 
 		List<ClientModule> modules = ModuleRegistry.filter(activeModuleCat, searchQuery);
@@ -964,10 +1080,10 @@ public class EssentialsMenuScreen extends Screen {
 		int gridH = contentH - 24;
 		if (my < gridTop || my >= gridTop + gridH) return false;
 
-		int cols = 2;
+		int cols = (contentW >= 340) ? 2 : 1;
 		int gap = 7;
-		int cardW = (contentW - gap) / cols;
-		int cardH = 54;
+		int cardW = (contentW - gap * (cols - 1)) / cols;
+		int cardH = 62;
 
 		for (int i = 0; i < modules.size(); i++) {
 			ClientModule m = modules.get(i);
@@ -976,10 +1092,9 @@ public class EssentialsMenuScreen extends Screen {
 			if (!UiTheme.isInside(mx, my, cx, cy, cardW, cardH)) continue;
 
 			if (m.hasExtraOption()) {
-				int exW = this.font.width(m.getExtraLabel()) + 10;
-				int exX = cx + cardW - exW - 8;
-				int exY = cy + 39;
-				if (UiTheme.isInside(mx, my, exX, exY, exW, 12)) {
+				String ex = UiTheme.clip(this.font, m.getExtraLabel(), cardW - 26);
+				int exW = this.font.width(ex) + 10;
+				if (UiTheme.isInside(mx, my, cx + 9, cy + 45, exW, 13)) {
 					m.triggerExtra();
 					return true;
 				}
@@ -999,7 +1114,6 @@ public class EssentialsMenuScreen extends Screen {
 		int rightX = getStudioRightX();
 		int rightW = getStudioRightW();
 
-		// Subtabs
 		int subW = (leftW - 4) / 3;
 		int sx = leftX;
 		for (StudioSubTab st : StudioSubTab.values()) {
@@ -1015,28 +1129,26 @@ public class EssentialsMenuScreen extends Screen {
 		int listTop = contentY + 20;
 		int listH = contentH - 22;
 
-		// Left column click
 		if (UiTheme.isInside(mx, my, leftX, listTop, leftW, listH)) {
 			if (studioSubTab == StudioSubTab.TARGETS) {
-				if (UiTheme.isInside(mx, my, leftX + 4, listTop + 4, leftW - 8, 15)) {
+				if (UiTheme.isInside(mx, my, leftX + 4, listTop + 4, leftW - 8, 16)) {
 					TextureTarget.Category[] vals = TextureTarget.Category.values();
 					studioCategory = vals[(studioCategory.ordinal() + 1) % vals.length];
 					studioListScroll = 0;
 					return true;
 				}
 				List<TextureTarget> targets = TextureTarget.filter(studioCategory, searchQuery);
-				int itemsTop = listTop + 23;
-				int rowH = 18;
+				int itemsTop = listTop + 24;
 				for (int i = 0; i < targets.size(); i++) {
-					int ry = itemsTop + i * rowH - studioListScroll;
-					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, rowH - 2)) {
+					int ry = itemsTop + i * 18 - studioListScroll;
+					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 16) && my >= itemsTop) {
 						loadTargetIntoCanvas(targets.get(i));
 						return true;
 					}
 				}
 			} else if (studioSubTab == StudioSubTab.TEMPLATES) {
 				int itemsTop = listTop + 4;
-				int ry = itemsTop - studioListScroll + 14;
+				int ry = itemsTop - studioListScroll + 15;
 				for (TextureTemplates.StylePreset p : TextureTemplates.presets()) {
 					if (!searchQuery.isBlank()
 						&& !p.name.toLowerCase().contains(searchQuery.toLowerCase())
@@ -1047,7 +1159,7 @@ public class EssentialsMenuScreen extends Screen {
 						try {
 							TexturePackManager.applyCompletePreset(p);
 							loadTargetIntoCanvas(selectedTarget);
-							showToast("Style-Pack '" + p.name + "' ins Pack geschrieben! Jetzt 'Anwenden & Reload'.", UiTheme.success());
+							showToast("Style-Pack '" + p.name + "' geladen! Klicke 'Anwenden & Reload'.", UiTheme.success());
 						} catch (Exception e) {
 							showToast("Fehler beim Anwenden des Style-Packs!", UiTheme.danger());
 						}
@@ -1055,7 +1167,7 @@ public class EssentialsMenuScreen extends Screen {
 					}
 					ry += 28;
 				}
-				ry += 18;
+				ry += 19;
 				for (TextureTemplates.SingleTemplate st : TextureTemplates.standaloneTemplates()) {
 					if (!searchQuery.isBlank()
 						&& !st.name.toLowerCase().contains(searchQuery.toLowerCase())
@@ -1064,7 +1176,7 @@ public class EssentialsMenuScreen extends Screen {
 					}
 					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 18)) {
 						canvas.loadPixels(16, st.pixels16);
-						showToast("Vorlage '" + st.name + "' in den Editor geladen!", UiTheme.accent());
+						showToast("Vorlage '" + st.name + "' geladen!", UiTheme.accent());
 						return true;
 					}
 					ry += 20;
@@ -1074,7 +1186,7 @@ public class EssentialsMenuScreen extends Screen {
 				int half = (leftW - 10) / 2;
 				if (UiTheme.isInside(mx, my, leftX + 4, btnY, half, 16)) {
 					Util.getPlatform().openPath(EssentialsConfig.getImportsDir());
-					showToast("Import-Ordner geöffnet – lege PNGs dort hinein.", UiTheme.accent());
+					showToast("Import-Ordner geöffnet.", UiTheme.accent());
 					return true;
 				}
 				if (UiTheme.isInside(mx, my, leftX + 6 + half, btnY, half, 16)) {
@@ -1082,10 +1194,10 @@ public class EssentialsMenuScreen extends Screen {
 					showToast(cachedImportFiles.size() + " PNG-Dateien gefunden.", UiTheme.accent());
 					return true;
 				}
-				int itemsTop = btnY + 44;
+				int itemsTop = btnY + 46;
 				for (int i = 0; i < cachedImportFiles.size(); i++) {
 					int ry = itemsTop + i * 18 - studioListScroll;
-					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 16)) {
+					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 16) && my >= itemsTop) {
 						Path p = cachedImportFiles.get(i);
 						if (canvas.loadFromPngFile(p)) {
 							showToast("Importiert: " + p.getFileName(), UiTheme.success());
@@ -1099,14 +1211,13 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Center: Pixel Canvas click
+		// Pixel Canvas click
 		int[] rect = getCanvasRect();
 		int crx = rect[0], cry = rect[1], cside = rect[2], cell = rect[3];
 		if (UiTheme.isInside(mx, my, crx, cry, cside, cside)) {
 			int px = Math.min(canvas.getSize() - 1, Math.max(0, (int) ((mx - crx) / cell)));
 			int py = Math.min(canvas.getSize() - 1, Math.max(0, (int) ((my - cry) / cell)));
 
-			// Right-click acts as quick eyedropper
 			if (button == 1 || activeTool == TextureCanvas.Tool.EYEDROPPER) {
 				int picked = canvas.getPixel(px, py);
 				if ((picked >>> 24) > 0) {
@@ -1137,8 +1248,8 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Center: Tools Row 1
-		int toolY1 = cry + cside + 8;
+		// Tools Row 1
+		int toolY1 = cry + cside + 7;
 		TextureCanvas.Tool[] tools = TextureCanvas.Tool.values();
 		int tw1 = (centerW - (tools.length - 1) * 3) / tools.length;
 		int tx = centerX;
@@ -1150,7 +1261,7 @@ public class EssentialsMenuScreen extends Screen {
 			tx += tw1 + 3;
 		}
 
-		// Center: Tools Row 2
+		// Tools Row 2
 		int toolY2 = toolY1 + 20;
 		int tw2 = (centerW - 5 * 3) / 6;
 		int ax = centerX;
@@ -1163,7 +1274,7 @@ public class EssentialsMenuScreen extends Screen {
 					case 3 -> canvas.resize(canvas.getSize() == 16 ? 32 : 16);
 					case 4 -> {
 						canvas.loadFromMinecraftResource(selectedTarget.toIdentifier());
-						showToast("Vanilla-Textur geladen.", UiTheme.accent());
+						showToast("Original-Textur geladen.", UiTheme.accent());
 					}
 					case 5 -> canvas.clear();
 				}
@@ -1173,30 +1284,34 @@ public class EssentialsMenuScreen extends Screen {
 		}
 
 		// Right: RGB / Alpha sliders
-		int ry = contentY + 54;
+		int ry = contentY + 49;
 		for (int i = 0; i < 4; i++) {
-			if (UiTheme.isInside(mx, my, rightX, ry, rightW, 13)) {
+			if (UiTheme.isInside(mx, my, rightX, ry, rightW, 12)) {
 				draggingColorSlider = i;
 				updateColorSlider(i, mx, rightX, rightW);
 				return true;
 			}
-			ry += 15;
+			ry += 14;
 		}
 
 		// Right: Swatches
 		ry += 3;
-		int swSize = (rightW - 7 * 2) / 8;
-		for (int i = 0; i < SWATCHES.length; i++) {
-			int swx = rightX + (i % 8) * (swSize + 2);
-			int swy = ry + (i / 8) * (swSize + 2);
-			if (UiTheme.isInside(mx, my, swx, swy, swSize, swSize)) {
-				setColorFromArgb(SWATCHES[i]);
-				return true;
+		int packSectionTop = contentY + contentH - 76;
+		int maxSwatchH = Math.max(8, (packSectionTop - ry - 6) / 2);
+		int swSize = Math.min(13, Math.min(maxSwatchH, (rightW - 14) / 8));
+		if (swSize >= 6) {
+			for (int i = 0; i < SWATCHES.length; i++) {
+				int swx = rightX + (i % 8) * (swSize + 2);
+				int swy = ry + (i / 8) * (swSize + 2);
+				if (UiTheme.isInside(mx, my, swx, swy, swSize, swSize)) {
+					setColorFromArgb(SWATCHES[i]);
+					return true;
+				}
 			}
 		}
 
 		// Right: Pack actions
-		int saveY = contentY + contentH - 56;
+		int saveY = contentY + contentH - 44;
 		int halfW = (rightW - 4) / 2;
 		if (UiTheme.isInside(mx, my, rightX, saveY, halfW, 16)) {
 			try {
@@ -1218,13 +1333,13 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		int applyY = contentY + contentH - 36;
+		int applyY = contentY + contentH - 24;
 		if (UiTheme.isInside(mx, my, rightX, applyY, rightW, 20)) {
 			try {
 				if (canvas.isDirty()) TexturePackManager.saveCanvasToActivePack(selectedTarget, canvas);
 				boolean ok = TexturePackManager.activateAndReloadPack();
 				if (ok) {
-					showToast("Pack aktiviert & Minecraft-Texturen neu geladen!", UiTheme.success());
+					showToast("Pack aktiviert & Texturen neu geladen!", UiTheme.success());
 				} else {
 					showToast("Pack gespeichert (im MC-Menü aktivierbar).", 0xFFFACC15);
 				}
@@ -1248,27 +1363,30 @@ public class EssentialsMenuScreen extends Screen {
 	}
 
 	private boolean handleHudClick(double mx, double my) {
-		int openX = contentX;
-		int openY = contentY + 34;
-		if (UiTheme.isInside(mx, my, openX, openY, 210, 24)) {
+		int btnGap = 8;
+		int btn1W = Math.min(206, (contentW - btnGap) / 2 + 16);
+		int btn2W = Math.max(90, contentW - btn1W - btnGap);
+		int openY = contentY + 32;
+
+		if (UiTheme.isInside(mx, my, contentX, openY, btn1W, 22)) {
 			Minecraft.getInstance().setScreen(new HudEditorScreen(this));
 			return true;
 		}
-		if (UiTheme.isInside(mx, my, openX + 218, openY, 150, 24)) {
+		if (UiTheme.isInside(mx, my, contentX + btn1W + btnGap, openY, btn2W, 22)) {
 			EssentialsConfig.get().resetHudPositions();
 			showToast("HUD-Positionen zurückgesetzt.", UiTheme.accent());
 			return true;
 		}
 
 		List<ClientModule> hudMods = ModuleRegistry.filter(ClientModule.Category.HUD, searchQuery);
-		int y = contentY + 72;
-		int cols = 2;
-		int gap = 8;
-		int cw = (contentW - gap) / cols;
+		int listTop = contentY + 64;
+		int cols = (contentW >= 320) ? 2 : 1;
+		int gap = 7;
+		int cw = (contentW - gap * (cols - 1)) / cols;
 		for (int i = 0; i < hudMods.size(); i++) {
 			int cx = contentX + (i % cols) * (cw + gap);
-			int cy = y + (i / cols) * 34;
-			if (UiTheme.isInside(mx, my, cx, cy, cw, 28)) {
+			int cy = listTop + (i / cols) * 33;
+			if (UiTheme.isInside(mx, my, cx, cy, cw, 27)) {
 				hudMods.get(i).toggle();
 				return true;
 			}
@@ -1278,15 +1396,25 @@ public class EssentialsMenuScreen extends Screen {
 
 	private boolean handleCommandsClick(double mx, double my) {
 		EssentialsConfig cfg = EssentialsConfig.get();
-		int listY = contentY + 30;
+		int listTop = contentY + 28;
+		int editY = contentY + contentH - 46;
+		int listH = Math.max(40, editY - listTop - 6);
+		if (my < listTop || my >= listTop + listH) return false;
+
+		int drawIdx = 0;
 		for (int i = 0; i < cfg.quickCommands.size(); i++) {
 			EssentialsConfig.QuickCommandEntry entry = cfg.quickCommands.get(i);
-			int ry = listY + i * 32;
-			if (ry + 28 > contentY + contentH - 72) break;
-			if (!UiTheme.isInside(mx, my, contentX, ry, contentW, 28)) continue;
+			if (!searchQuery.isBlank()
+				&& !entry.label.toLowerCase().contains(searchQuery.toLowerCase())
+				&& !entry.command.toLowerCase().contains(searchQuery.toLowerCase())) {
+				continue;
+			}
+			int ry = listTop + drawIdx * 31 - cmdScroll;
+			drawIdx++;
+			if (!UiTheme.isInside(mx, my, contentX, ry, contentW, 27)) continue;
 
-			int testX = contentX + contentW - 94;
-			if (UiTheme.isInside(mx, my, testX, ry + 6, 48, 16)) {
+			int testX = contentX + contentW - 90;
+			if (UiTheme.isInside(mx, my, testX, ry + 5, 46, 17)) {
 				QuickCommandRunner.executeEntry(entry);
 				return true;
 			}
@@ -1304,58 +1432,61 @@ public class EssentialsMenuScreen extends Screen {
 
 	private boolean handleSettingsClick(double mx, double my) {
 		EssentialsConfig cfg = EssentialsConfig.get();
-		int leftW = (contentW - 12) / 2;
-		int rightX = contentX + leftW + 12;
-		int rightW = contentW - leftW - 12;
+		int leftW = (contentW - 10) / 2;
+		int rightX = contentX + leftW + 10;
+		int rightW = contentW - leftW - 10;
 
-		// Keybind buttons
 		KeyMapping[] bindings = getAllKeyMappings();
-		int ky = contentY + 28;
-		for (KeyMapping km : bindings) {
-			if (ky + 20 > contentY + contentH) break;
-			if (UiTheme.isInside(mx, my, contentX, ky, leftW - 24, 19)) {
-				this.activeKeybind = (this.activeKeybind == km) ? null : km;
-				return true;
+		int listTop = contentY + 26;
+		int listH = contentH - 28;
+		if (mx >= contentX && mx < contentX + leftW && my >= listTop && my < listTop + listH) {
+			for (int i = 0; i < bindings.length; i++) {
+				KeyMapping km = bindings[i];
+				int ky = listTop + i * 22 - settingsScroll;
+				if (UiTheme.isInside(mx, my, contentX, ky, leftW - 22, 19)) {
+					this.activeKeybind = (this.activeKeybind == km) ? null : km;
+					return true;
+				}
+				int clrX = contentX + leftW - 19;
+				if (UiTheme.isInside(mx, my, clrX, ky, 19, 19)) {
+					applyKeybind(km, InputConstants.UNKNOWN);
+					return true;
+				}
 			}
-			int clrX = contentX + leftW - 21;
-			if (UiTheme.isInside(mx, my, clrX, ky, 21, 19)) {
-				applyKeybind(km, InputConstants.UNKNOWN);
-				return true;
-			}
-			ky += 23;
 		}
 
 		// Theme accent swatches
-		int ry = contentY + 16;
+		int ry = contentY + 15;
 		EssentialsConfig.ThemeAccent[] themes = EssentialsConfig.ThemeAccent.values();
-		int tw = (rightW - 10) / 3;
+		int tw = (rightW - 8) / 3;
 		for (int i = 0; i < themes.length; i++) {
-			int tx = rightX + (i % 3) * (tw + 5);
-			int ty = ry + (i / 3) * 22;
-			if (UiTheme.isInside(mx, my, tx, ty, tw, 18)) {
+			int tx = rightX + (i % 3) * (tw + 4);
+			int ty = ry + (i / 3) * 20;
+			if (UiTheme.isInside(mx, my, tx, ty, tw, 17)) {
 				cfg.accent = themes[i];
 				cfg.crosshairColor = themes[i].primary;
 				cfg.save();
-				showToast("Design geändert: " + themes[i].displayName, themes[i].primary);
+				showToast("Design: " + themes[i].displayName, themes[i].primary);
 				return true;
 			}
 		}
 
 		// Opacity slider
-		int opY = ry + 50;
-		if (UiTheme.isInside(mx, my, rightX, opY, rightW, 18)) {
+		int opY = ry + 44;
+		if (UiTheme.isInside(mx, my, rightX, opY, rightW, 17)) {
 			draggingOpacity = true;
 			updateOpacityFromMouse(mx, rightX, rightW);
 			return true;
 		}
 
 		// HUD background & shadow toggles
-		if (UiTheme.isInside(mx, my, rightX, opY + 24, rightW, 18)) {
+		int halfR = (rightW - 4) / 2;
+		if (UiTheme.isInside(mx, my, rightX, opY + 21, halfR, 17)) {
 			cfg.hudBackground = !cfg.hudBackground;
 			cfg.save();
 			return true;
 		}
-		if (UiTheme.isInside(mx, my, rightX, opY + 46, rightW, 18)) {
+		if (UiTheme.isInside(mx, my, rightX + halfR + 4, opY + 21, halfR, 17)) {
 			cfg.hudShadow = !cfg.hudShadow;
 			cfg.save();
 			return true;
@@ -1393,9 +1524,9 @@ public class EssentialsMenuScreen extends Screen {
 		}
 
 		if (activeTab == MainTab.SETTINGS && draggingOpacity) {
-			int leftW = (contentW - 12) / 2;
-			int rightX = contentX + leftW + 12;
-			int rightW = contentW - leftW - 12;
+			int leftW = (contentW - 10) / 2;
+			int rightX = contentX + leftW + 10;
+			int rightW = contentW - leftW - 10;
 			updateOpacityFromMouse(mx, rightX, rightW);
 			return true;
 		}
@@ -1432,6 +1563,14 @@ public class EssentialsMenuScreen extends Screen {
 			studioListScroll = Math.max(0, studioListScroll + delta);
 			return true;
 		}
+		if (activeTab == MainTab.COMMANDS) {
+			cmdScroll = Math.max(0, cmdScroll + delta);
+			return true;
+		}
+		if (activeTab == MainTab.SETTINGS) {
+			settingsScroll = Math.max(0, settingsScroll + delta);
+			return true;
+		}
 		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
 	}
 
@@ -1446,7 +1585,6 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Studio Undo / Redo hotkeys (Ctrl+Z / Ctrl+Y)
 		boolean anyBoxFocused = (searchBox != null && searchBox.isFocused())
 			|| (packNameBox != null && packNameBox.isFocused())
 			|| (cmdLabelBox != null && cmdLabelBox.isFocused())
@@ -1477,7 +1615,7 @@ public class EssentialsMenuScreen extends Screen {
 					this.activeTab = MainTab.STUDIO;
 					updateWidgetVisibility();
 					if (canvas.loadFromPngFile(p)) {
-						showToast("PNG per Drag & Drop geladen: " + p.getFileName(), UiTheme.success());
+						showToast("PNG geladen: " + p.getFileName(), UiTheme.success());
 					}
 					return;
 				} catch (Exception e) {
@@ -1485,7 +1623,7 @@ public class EssentialsMenuScreen extends Screen {
 				}
 			}
 		}
-		showToast("Bitte ziehe eine .png-Texturdatei ins Fenster.", 0xFFFACC15);
+		showToast("Bitte ziehe eine .png-Datei ins Fenster.", 0xFFFACC15);
 	}
 
 	private void applyKeybind(KeyMapping mapping, InputConstants.Key key) {
@@ -1500,15 +1638,5 @@ public class EssentialsMenuScreen extends Screen {
 	public void onClose() {
 		EssentialsConfig.get().save();
 		Minecraft.getInstance().setScreen(this.parent);
-	}
-
-	private String clipText(String text, int maxWidth) {
-		if (text == null) return "";
-		if (this.font.width(text) <= maxWidth) return text;
-		String out = text;
-		while (out.length() > 1 && this.font.width(out + "…") > maxWidth) {
-			out = out.substring(0, out.length() - 1);
-		}
-		return out + "…";
 	}
 }

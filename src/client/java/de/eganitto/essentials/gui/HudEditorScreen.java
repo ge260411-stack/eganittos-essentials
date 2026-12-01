@@ -26,6 +26,11 @@ public class HudEditorScreen extends Screen {
 		this.parent = parent;
 	}
 
+	@Override
+	public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+		// Rendered explicitly without blur so HUD previews stay sharp.
+	}
+
 	private List<WidgetHandle> buildHandles() {
 		Minecraft mc = Minecraft.getInstance();
 		LocalPlayer player = mc.player;
@@ -59,47 +64,48 @@ public class HudEditorScreen extends Screen {
 
 	@Override
 	public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-		g.fill(0, 0, this.width, this.height, 0x55060912);
+		g.fill(0, 0, this.width, this.height, 0x66060912);
 
-		// Center alignment guides
 		int cx = this.width / 2;
 		int cy = this.height / 2;
 		g.fill(cx, 0, cx + 1, this.height, 0x33FFFFFF);
 		g.fill(0, cy, this.width, cy + 1, 0x33FFFFFF);
 
-		// Render all HUD widgets in preview mode
 		HudRenderer.renderAllWidgets(g, true);
 
-		// Render draggable frames
 		for (WidgetHandle h : buildHandles()) {
 			boolean hovered = UiTheme.isInside(mouseX, mouseY, h.pos.x, h.pos.y, h.width, h.height);
 			boolean isDrag = dragging != null && dragging.pos == h.pos;
-			int border = isDrag ? UiTheme.accent() : (hovered ? 0xFFFFFFFF : UiTheme.withAlpha(UiTheme.accent(), 140));
+			int border = isDrag ? UiTheme.accent() : (hovered ? 0xFFFFFFFF : UiTheme.withAlpha(UiTheme.accent(), 150));
 			g.fill(h.pos.x - 1, h.pos.y - 1, h.pos.x + h.width + 1, h.pos.y, border);
 			g.fill(h.pos.x - 1, h.pos.y + h.height, h.pos.x + h.width + 1, h.pos.y + h.height + 1, border);
 			g.fill(h.pos.x - 1, h.pos.y, h.pos.x, h.pos.y + h.height, border);
 			g.fill(h.pos.x + h.width, h.pos.y, h.pos.x + h.width + 1, h.pos.y + h.height, border);
 
 			if (hovered || isDrag) {
-				g.drawString(this.font, h.name, h.pos.x, Math.max(2, h.pos.y - 10), UiTheme.accent(), true);
+				int labelY = h.pos.y >= 14 ? (h.pos.y - 12) : (h.pos.y + h.height + 3);
+				int lw = this.font.width(h.name) + 6;
+				g.fill(h.pos.x, labelY - 1, h.pos.x + lw, labelY + 10, 0xDD0B101B);
+				g.drawString(this.font, h.name, h.pos.x + 3, labelY, UiTheme.accent(), true);
 			}
 		}
 
-		// Bottom toolbar
-		int barW = 290;
+		int barW = Math.min(this.width - 16, 300);
 		int barH = 34;
 		int barX = (this.width - barW) / 2;
-		int barY = this.height - 44;
+		int barY = this.height - 42;
 		UiTheme.drawPanel(g, barX, barY, barW, barH, UiTheme.panelBg(), UiTheme.accent());
-		g.drawString(this.font, "HUD-Elemente per Maus ziehen", barX + 10, barY + 6, UiTheme.textPrimary(), true);
-		g.drawString(this.font, "ESC = Speichern & Zurück", barX + 10, barY + 18, UiTheme.textMuted(), true);
 
-		int resetX = barX + barW - 122;
+		int textMax = barW - 134;
+		g.drawString(this.font, UiTheme.clip(this.font, "HUD-Elemente ziehen", textMax), barX + 10, barY + 6, UiTheme.textPrimary(), true);
+		g.drawString(this.font, UiTheme.clip(this.font, "ESC = Zurück", textMax), barX + 10, barY + 19, UiTheme.textMuted(), true);
+
+		int resetX = barX + barW - 118;
 		int resetY = barY + 7;
-		UiTheme.drawButton(g, this.font, resetX, resetY, 56, 20, "Reset", UiTheme.isInside(mouseX, mouseY, resetX, resetY, 56, 20), false);
+		UiTheme.drawButton(g, this.font, resetX, resetY, 54, 20, "Reset", UiTheme.isInside(mouseX, mouseY, resetX, resetY, 54, 20), false);
 
-		int doneX = barX + barW - 62;
-		UiTheme.drawButton(g, this.font, doneX, resetY, 54, 20, "Fertig", UiTheme.isInside(mouseX, mouseY, doneX, resetY, 54, 20), true);
+		int doneX = barX + barW - 60;
+		UiTheme.drawButton(g, this.font, doneX, resetY, 52, 20, "Fertig", UiTheme.isInside(mouseX, mouseY, doneX, resetY, 52, 20), true);
 	}
 
 	@Override
@@ -107,18 +113,18 @@ public class HudEditorScreen extends Screen {
 		double mx = event.x();
 		double my = event.y();
 
-		int barW = 290;
+		int barW = Math.min(this.width - 16, 300);
 		int barX = (this.width - barW) / 2;
-		int barY = this.height - 44;
-		int resetX = barX + barW - 122;
+		int barY = this.height - 42;
+		int resetX = barX + barW - 118;
 		int resetY = barY + 7;
-		int doneX = barX + barW - 62;
+		int doneX = barX + barW - 60;
 
-		if (UiTheme.isInside(mx, my, resetX, resetY, 56, 20)) {
+		if (UiTheme.isInside(mx, my, resetX, resetY, 54, 20)) {
 			EssentialsConfig.get().resetHudPositions();
 			return true;
 		}
-		if (UiTheme.isInside(mx, my, doneX, resetY, 54, 20)) {
+		if (UiTheme.isInside(mx, my, doneX, resetY, 52, 20)) {
 			onClose();
 			return true;
 		}
