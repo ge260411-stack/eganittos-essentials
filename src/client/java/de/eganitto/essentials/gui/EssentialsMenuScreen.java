@@ -24,7 +24,9 @@ import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class EssentialsMenuScreen extends Screen {
 	private enum MainTab {
@@ -55,6 +57,13 @@ public class EssentialsMenuScreen extends Screen {
 		}
 	}
 
+	private enum StudioCenterMode {
+		EDITOR,
+		PRESET_PREVIEW,
+		TEMPLATE_PREVIEW,
+		BACKUPS
+	}
+
 	private static final int[] SWATCHES = {
 		0xFF00E5FF, 0xFF38BDF8, 0xFF3B82F6, 0xFFA855F7, 0xFFE879F9, 0xFFF43F5E, 0xFFFF7A18, 0xFFFACC15,
 		0xFF22C55E, 0xFF10B981, 0xFFFFFFFF, 0xFFCBD5E1, 0xFF64748B, 0xFF334155, 0xFF0F172A, 0xFF000000
@@ -82,6 +91,7 @@ public class EssentialsMenuScreen extends Screen {
 
 	// Texture Studio state
 	private StudioSubTab studioSubTab = StudioSubTab.TARGETS;
+	private StudioCenterMode studioCenterMode = StudioCenterMode.EDITOR;
 	private TextureTarget.Category studioCategory = TextureTarget.Category.ALL;
 	private TextureTarget selectedTarget = TextureTarget.byId("diamond_sword");
 	private final TextureCanvas canvas = new TextureCanvas();
@@ -95,6 +105,16 @@ public class EssentialsMenuScreen extends Screen {
 	private int draggingColorSlider = -1;
 	private EditBox packNameBox;
 	private List<Path> cachedImportFiles = List.of();
+	private List<TexturePackManager.BackupEntry> cachedBackups = List.of();
+
+	// Safe Preview & Confirmation state (prevents accidental pack overwrites!)
+	private TextureTemplates.StylePreset previewingPreset = null;
+	private List<Map.Entry<TextureTarget, int[]>> previewPresetEntries = List.of();
+	private int previewSelectedItemIdx = 0;
+	private int previewScroll = 0;
+	private boolean confirmOverwriteArmed = false;
+	private TextureTemplates.SingleTemplate previewingTemplate = null;
+	private int backupsScroll = 0;
 
 	// Quick Commands state
 	private int selectedCmdIndex = 0;
@@ -112,34 +132,27 @@ public class EssentialsMenuScreen extends Screen {
 		this.parent = parent;
 	}
 
-	/**
-	 * IMPORTANT (MC 1.21.11):
-	 * Screen.render() calls renderBackground() BEFORE rendering child widgets.
-	 * Because we draw our custom menu inside render() before super.render(),
-	 * leaving renderBackground() empty prevents Minecraft's full-screen blur shader
-	 * from blurring our menu text and making it unreadable!
-	 */
 	@Override
 	public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-		// Backdrop is rendered cleanly at the start of render().
+		// Backdrop is rendered cleanly at the start of render() without blurring menu text.
 	}
 
 	@Override
 	protected void init() {
 		super.init();
 
-		this.winW = Math.min(this.width - 16, 650);
-		this.winH = Math.min(this.height - 16, 396);
+		this.winW = Math.min(this.width - 16, 656);
+		this.winH = Math.min(this.height - 16, 404);
 		this.winX = (this.width - this.winW) / 2;
 		this.winY = (this.height - this.winH) / 2;
 
-		this.sidebarW = Math.min(120, Math.max(96, this.winW / 5));
+		this.sidebarW = Math.min(118, Math.max(94, this.winW / 5));
 		this.contentX = this.winX + this.sidebarW + 8;
 		this.contentY = this.winY + 38;
 		this.contentW = this.winW - this.sidebarW - 16;
 		this.contentH = this.winH - 46;
 
-		// Global Search Bar (sized so it never collides with badge or close button)
+		// Global Search Bar
 		int searchW = Math.max(90, Math.min(240, this.contentW - 106));
 		this.searchBox = new EditBox(this.font, this.contentX, this.winY + 10, searchW, 18, Component.literal("Suche"));
 		this.searchBox.setHint(Component.literal("§7Suchen..."));
@@ -155,18 +168,19 @@ public class EssentialsMenuScreen extends Screen {
 		// Studio pack name EditBox
 		int rightColX = getStudioRightX();
 		int rightColW = getStudioRightW();
-		this.packNameBox = new EditBox(this.font, rightColX, this.contentY + this.contentH - 64, rightColW, 16, Component.literal("Packname"));
+		this.packNameBox = new EditBox(this.font, rightColX, this.contentY + this.contentH - 80, rightColW, 15, Component.literal("Packname"));
 		this.packNameBox.setMaxLength(36);
 		this.packNameBox.setValue(EssentialsConfig.get().activeCustomPack);
 		this.packNameBox.setResponder(val -> {
 			if (!val.isBlank()) {
 				EssentialsConfig.get().activeCustomPack = TexturePackManager.sanitizePackName(val);
 				EssentialsConfig.get().save();
+				refreshBackupList();
 			}
 		});
 		addRenderableWidget(this.packNameBox);
 
-		// Quick Command EditBoxes (responsive widths, zero overflow)
+		// Quick Command EditBoxes
 		int cmdEditY = this.contentY + this.contentH - 46;
 		int labelW = Math.max(76, Math.min(115, this.contentW / 3 - 8));
 		int cmdX = this.contentX + labelW + 14;
@@ -196,6 +210,7 @@ public class EssentialsMenuScreen extends Screen {
 
 		loadSelectedCommandToInputs();
 		refreshImportList();
+		refreshBackupList();
 		if (canvas.getSize() == 16 && isCanvasEmpty()) {
 			loadTargetIntoCanvas(this.selectedTarget);
 		}
@@ -242,8 +257,14 @@ public class EssentialsMenuScreen extends Screen {
 		this.cachedImportFiles = TexturePackManager.listImportPngFiles();
 	}
 
+	private void refreshBackupList() {
+		this.cachedBackups = TexturePackManager.listBackups();
+	}
+
 	private void loadTargetIntoCanvas(TextureTarget target) {
 		this.selectedTarget = target;
+		this.studioCenterMode = StudioCenterMode.EDITOR;
+		this.confirmOverwriteArmed = false;
 		Path customFile = TexturePackManager.getTextureFileInPack(target);
 		if (Files.exists(customFile) && canvas.loadFromPngFile(customFile)) {
 			canvas.markClean();
@@ -255,6 +276,21 @@ public class EssentialsMenuScreen extends Screen {
 		}
 		canvas.clear();
 		canvas.markClean();
+	}
+
+	private void openPresetPreview(TextureTemplates.StylePreset preset) {
+		this.previewingPreset = preset;
+		this.previewPresetEntries = new ArrayList<>(TextureTemplates.buildCompleteStylePack(preset).entrySet());
+		this.previewSelectedItemIdx = 0;
+		this.previewScroll = 0;
+		this.confirmOverwriteArmed = false;
+		this.studioCenterMode = StudioCenterMode.PRESET_PREVIEW;
+	}
+
+	private void openTemplatePreview(TextureTemplates.SingleTemplate tpl) {
+		this.previewingTemplate = tpl;
+		this.confirmOverwriteArmed = false;
+		this.studioCenterMode = StudioCenterMode.TEMPLATE_PREVIEW;
 	}
 
 	private int currentArgb() {
@@ -272,16 +308,16 @@ public class EssentialsMenuScreen extends Screen {
 	private void showToast(String msg, int color) {
 		this.toastMessage = msg;
 		this.toastColor = color;
-		this.toastUntilMs = System.currentTimeMillis() + 3400L;
+		this.toastUntilMs = System.currentTimeMillis() + 3800L;
 	}
 
 	// Studio column geometry
 	private int getStudioLeftW() {
-		return Math.min(148, Math.max(104, (int) (contentW * 0.28f)));
+		return Math.min(148, Math.max(106, (int) (contentW * 0.28f)));
 	}
 
 	private int getStudioRightW() {
-		return Math.min(154, Math.max(116, (int) (contentW * 0.30f)));
+		return Math.min(156, Math.max(118, (int) (contentW * 0.30f)));
 	}
 
 	private int getStudioCenterX() {
@@ -289,7 +325,7 @@ public class EssentialsMenuScreen extends Screen {
 	}
 
 	private int getStudioCenterW() {
-		return Math.max(96, contentW - getStudioLeftW() - getStudioRightW() - 12);
+		return Math.max(104, contentW - getStudioLeftW() - getStudioRightW() - 12);
 	}
 
 	private int getStudioRightX() {
@@ -308,28 +344,39 @@ public class EssentialsMenuScreen extends Screen {
 		return new int[]{rx, ry, side, cell};
 	}
 
+	/** Helper to draw any 16x16 ARGB pixel array crisply at arbitrary pixel scale! */
+	private static void drawPixelArt16(GuiGraphics g, int[] pixels16, int x, int y, int scale) {
+		if (pixels16 == null || pixels16.length < 256) return;
+		for (int py = 0; py < 16; py++) {
+			int rowOff = py * 16;
+			int dy = y + py * scale;
+			for (int px = 0; px < 16; px++) {
+				int col = pixels16[rowOff + px];
+				if ((col >>> 24) > 0) {
+					int dx = x + px * scale;
+					g.fill(dx, dy, dx + scale, dy + scale, col);
+				}
+			}
+		}
+	}
+
 	@Override
 	public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
 		this.pendingTooltip = null;
 
-		// Clean crisp dark dim backdrop (NO blur shader over menu!)
 		g.fill(0, 0, this.width, this.height, 0x99040710);
 
-		// Main window frame
 		UiTheme.drawPanel(g, winX, winY, winW, winH, UiTheme.panelBg(), UiTheme.withAlpha(UiTheme.accent(), 180));
 		UiTheme.drawAccentTopBar(g, winX + 1, winY + 1, winW - 2);
 
-		// Sidebar background
 		g.fill(winX + 1, winY + 3, winX + sidebarW, winY + winH - 1, UiTheme.sidebarBg());
 		g.fill(winX + sidebarW, winY + 3, winX + sidebarW + 1, winY + winH - 1, UiTheme.borderSubtle());
 
-		// Sidebar Brand Header (clipped safely)
 		int sbTextMax = sidebarW - 18;
 		g.drawString(this.font, UiTheme.clip(this.font, "EGANITTO'S", sbTextMax), winX + 10, winY + 10, UiTheme.accent(), true);
 		g.drawString(this.font, UiTheme.clip(this.font, "Essentials 1.21.11", sbTextMax), winX + 10, winY + 21, UiTheme.textMuted(), false);
 		g.fill(winX + 8, winY + 34, winX + sidebarW - 8, winY + 35, UiTheme.borderSubtle());
 
-		// Sidebar Navigation Tabs
 		int tabY = winY + 42;
 		for (MainTab tab : MainTab.values()) {
 			int tx = winX + 6;
@@ -349,7 +396,6 @@ public class EssentialsMenuScreen extends Screen {
 			tabY += 25;
 		}
 
-		// Sidebar bottom status pill (only draw if enough vertical space below tabs)
 		if (winY + winH - 38 > tabY + 6) {
 			String menuKeyTxt = EganittosEssentialsClient.getOpenMenuKey().getTranslatedKeyMessage().getString();
 			g.fill(winX + 6, winY + winH - 34, winX + sidebarW - 6, winY + winH - 8, 0xAA141A29);
@@ -357,12 +403,10 @@ public class EssentialsMenuScreen extends Screen {
 			g.drawString(this.font, UiTheme.clip(this.font, menuKeyTxt, sidebarW - 18), winX + 10, winY + winH - 19, UiTheme.accent(), true);
 		}
 
-		// Top bar close button
 		int closeX = winX + winW - 26;
 		int closeY = winY + 10;
 		UiTheme.drawButton(g, this.font, closeX, closeY, 18, 18, "✕", UiTheme.isInside(mouseX, mouseY, closeX, closeY, 18, 18), false);
 
-		// Active module badge (only if plenty of horizontal gap from searchBox)
 		long enabledCount = ModuleRegistry.all().stream().filter(ClientModule::isEnabled).count();
 		String badge = enabledCount + "/" + ModuleRegistry.all().size() + " aktiv";
 		int badgeW = this.font.width(badge) + 12;
@@ -372,10 +416,8 @@ public class EssentialsMenuScreen extends Screen {
 			g.drawString(this.font, badge, badgeX + 6, winY + 15, UiTheme.accent(), true);
 		}
 
-		// Top separator
 		g.fill(contentX, winY + 33, winX + winW - 8, winY + 34, UiTheme.borderSubtle());
 
-		// Render active tab
 		switch (activeTab) {
 			case MODULES -> renderModulesTab(g, mouseX, mouseY);
 			case STUDIO -> renderStudioTab(g, mouseX, mouseY);
@@ -384,10 +426,8 @@ public class EssentialsMenuScreen extends Screen {
 			case SETTINGS -> renderSettingsTab(g, mouseX, mouseY);
 		}
 
-		// Render EditBox child widgets sharply on top (renderBackground is no-op!)
 		super.render(g, mouseX, mouseY, partialTick);
 
-		// Toast notification banner
 		if (!toastMessage.isEmpty() && System.currentTimeMillis() < toastUntilMs) {
 			String clippedToast = UiTheme.clip(this.font, toastMessage, winW - 28);
 			int tw = this.font.width(clippedToast) + 16;
@@ -397,7 +437,6 @@ public class EssentialsMenuScreen extends Screen {
 			g.drawString(this.font, clippedToast, tx + 8, ty + 4, toastColor, true);
 		}
 
-		// Hover tooltip on very top
 		if (pendingTooltip != null) {
 			UiTheme.drawTooltip(g, this.font, mouseX, mouseY, this.width, this.height, pendingTooltip);
 		}
@@ -406,7 +445,6 @@ public class EssentialsMenuScreen extends Screen {
 	// ==================== TAB 1: MODULES ====================
 
 	private void renderModulesTab(GuiGraphics g, int mouseX, int mouseY) {
-		// Responsive category chips
 		ClientModule.Category[] cats = ClientModule.Category.values();
 		int chipGap = 4;
 		int totalChipsW = 0;
@@ -457,19 +495,15 @@ public class EssentialsMenuScreen extends Screen {
 			boolean enabled = m.isEnabled();
 			UiTheme.drawCard(g, cx, cy, cardW, cardH, hovered, enabled);
 
-			// Row 1: Title (clipped cleanly away from toggle) + PillToggle
 			String title = UiTheme.clip(this.font, m.name, cardW - 48);
 			g.drawString(this.font, title, cx + 9, cy + 7, UiTheme.textPrimary(), true);
 			UiTheme.drawPillToggle(g, cx + cardW - 36, cy + 6, enabled);
 
-			// Row 2: Category badge
 			g.drawString(this.font, m.category.label, cx + 9, cy + 20, UiTheme.accent(), false);
 
-			// Row 3: Description (clean 1-line clip, zero vertical collision)
 			String desc = UiTheme.clip(this.font, m.description, cardW - 18);
 			g.drawString(this.font, desc, cx + 9, cy + 32, UiTheme.textMuted(), false);
 
-			// Row 4: Optional inline setting button (cleanly placed below description)
 			if (m.hasExtraOption()) {
 				String ex = UiTheme.clip(this.font, m.getExtraLabel(), cardW - 26);
 				int exW = this.font.width(ex) + 10;
@@ -526,7 +560,7 @@ public class EssentialsMenuScreen extends Screen {
 				TextureTarget t = targets.get(i);
 				int ry = itemsTop + i * rowH - studioListScroll;
 				if (ry + rowH < itemsTop || ry > itemsTop + itemsH) continue;
-				boolean sel = (t == selectedTarget);
+				boolean sel = (t == selectedTarget && studioCenterMode == StudioCenterMode.EDITOR);
 				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, rowH - 2)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
 				if (sel) {
@@ -546,13 +580,13 @@ public class EssentialsMenuScreen extends Screen {
 
 			int itemsTop = listTop + 4;
 			int itemsH = listH - 8;
-			int totalH = 16 + presets.size() * 28 + 20 + singles.size() * 20;
+			int totalH = 16 + presets.size() * 28 + 20 + singles.size() * 22;
 			int maxScroll = Math.max(0, totalH - itemsH);
 			studioListScroll = Math.max(0, Math.min(maxScroll, studioListScroll));
 
 			g.enableScissor(leftX + 2, itemsTop, leftX + leftW - 2, itemsTop + itemsH);
 			int ry = itemsTop - studioListScroll;
-			g.drawString(this.font, UiTheme.clip(this.font, "Style-Packs (Set):", leftW - 12), leftX + 6, ry + 2, UiTheme.accent(), true);
+			g.drawString(this.font, UiTheme.clip(this.font, "Style-Packs (Vorschau):", leftW - 12), leftX + 6, ry + 2, UiTheme.accent(), true);
 			ry += 15;
 			for (TextureTemplates.StylePreset p : presets) {
 				if (!searchQuery.isBlank()
@@ -560,13 +594,19 @@ public class EssentialsMenuScreen extends Screen {
 					&& !p.description.toLowerCase().contains(searchQuery.toLowerCase())) {
 					continue;
 				}
+				boolean sel = (studioCenterMode == StudioCenterMode.PRESET_PREVIEW && previewingPreset == p);
 				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, 24)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
-				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 24, hov ? 0xFF232F4A : 0xFF151C2E);
-				g.fill(leftX + 4, ry, leftX + 8, ry + 24, p.primary);
-				g.drawString(this.font, UiTheme.clip(this.font, p.name, leftW - 18), leftX + 12, ry + 3, 0xFFFFFFFF, true);
-				g.drawString(this.font, UiTheme.clip(this.font, "Klick = Set laden", leftW - 18), leftX + 12, ry + 14, UiTheme.textMuted(), false);
-				if (hov) pendingTooltip = p.name + ": " + p.description;
+				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 24, sel ? UiTheme.withAlpha(p.primary, 65) : (hov ? 0xFF232F4A : 0xFF151C2E));
+				g.fill(leftX + 4, ry, leftX + 7, ry + 24, p.primary);
+				// Live 16x16 sword thumbnail right in the list!
+				int[] swordPreview = TextureTemplates.generateShortSword(p.primary, p.secondary, p.accent, p.dark, p.highlight);
+				g.fill(leftX + 9, ry + 4, leftX + 25, ry + 20, 0xFF0C101B);
+				drawPixelArt16(g, swordPreview, leftX + 9, ry + 4, 1);
+
+				g.drawString(this.font, UiTheme.clip(this.font, p.name, leftW - 34), leftX + 28, ry + 3, 0xFFFFFFFF, true);
+				g.drawString(this.font, UiTheme.clip(this.font, "Klick = Vorschau", leftW - 34), leftX + 28, ry + 14, UiTheme.accent(), false);
+				if (hov) pendingTooltip = "Vorschau öffnen (überschreibt nichts!): " + p.name;
 				ry += 28;
 			}
 			ry += 4;
@@ -578,11 +618,16 @@ public class EssentialsMenuScreen extends Screen {
 					&& !st.categoryHint.toLowerCase().contains(searchQuery.toLowerCase())) {
 					continue;
 				}
-				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, 18)
+				boolean sel = (studioCenterMode == StudioCenterMode.TEMPLATE_PREVIEW && previewingTemplate == st);
+				boolean hov = UiTheme.isInside(mouseX, mouseY, leftX + 4, ry, leftW - 8, 20)
 					&& mouseY >= itemsTop && mouseY < itemsTop + itemsH;
-				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 18, hov ? 0xFF232F4A : 0xFF131929);
-				g.drawString(this.font, UiTheme.clip(this.font, st.name, leftW - 14), leftX + 8, ry + 5, UiTheme.textPrimary(), true);
-				ry += 20;
+				g.fill(leftX + 4, ry, leftX + leftW - 4, ry + 20, sel ? UiTheme.withAlpha(UiTheme.accent(), 70) : (hov ? 0xFF232F4A : 0xFF131929));
+				// Live 16x16 thumbnail right in the list!
+				g.fill(leftX + 6, ry + 2, leftX + 22, ry + 18, 0xFF0C101B);
+				drawPixelArt16(g, st.pixels16, leftX + 6, ry + 2, 1);
+				g.drawString(this.font, UiTheme.clip(this.font, st.name, leftW - 30), leftX + 25, ry + 6, UiTheme.textPrimary(), true);
+				if (hov) pendingTooltip = "Klick für große Vorschau: " + st.name;
+				ry += 22;
 			}
 			g.disableScissor();
 		} else {
@@ -619,7 +664,19 @@ public class EssentialsMenuScreen extends Screen {
 			g.disableScissor();
 		}
 
-		// --- CENTER COLUMN: Pixel Canvas & Toolbar ---
+		// --- CENTER COLUMN: Editor OR Safe Visual Preview OR Backups ---
+		switch (studioCenterMode) {
+			case EDITOR -> renderStudioCenterEditor(g, mouseX, mouseY, centerX, centerW);
+			case PRESET_PREVIEW -> renderStudioCenterPresetPreview(g, mouseX, mouseY, centerX, centerW);
+			case TEMPLATE_PREVIEW -> renderStudioCenterTemplatePreview(g, mouseX, mouseY, centerX, centerW);
+			case BACKUPS -> renderStudioCenterBackups(g, mouseX, mouseY, centerX, centerW);
+		}
+
+		// --- RIGHT COLUMN: Color Picker, Live Preview & Safe Pack Manager ---
+		renderStudioRightColumn(g, mouseX, mouseY, rightX, rightW);
+	}
+
+	private void renderStudioCenterEditor(GuiGraphics g, int mouseX, int mouseY, int centerX, int centerW) {
 		String resTag = canvas.getSize() + "x" + canvas.getSize();
 		int resW = this.font.width(resTag);
 		String header = selectedTarget.displayName + (canvas.isDirty() ? " *" : "");
@@ -672,7 +729,7 @@ public class EssentialsMenuScreen extends Screen {
 			g.fill(hx + cell - 1, hy, hx + cell, hy + cell, 0xFFFFFFFF);
 		}
 
-		// Studio Tools row 1 (Drawing tools with short labels + full tooltips!)
+		// Tools row 1
 		int toolY1 = cry + cside + 7;
 		TextureCanvas.Tool[] tools = TextureCanvas.Tool.values();
 		String[] shortToolLabels = {"Stift", "Radier", "Füll", "Pip.", "Linie"};
@@ -687,7 +744,7 @@ public class EssentialsMenuScreen extends Screen {
 			tx += tw1 + 3;
 		}
 
-		// Studio Tools row 2 (Compact crisp labels + full tooltips!)
+		// Tools row 2
 		int toolY2 = toolY1 + 20;
 		String[] shortActions = {
 			mirrorX ? "Sym:AN" : "Sym",
@@ -699,11 +756,11 @@ public class EssentialsMenuScreen extends Screen {
 		};
 		String[] actionTooltips = {
 			"Spiegel-Modus (horizontale Symmetrie)",
-			"Rückgängig (Strg+Z)",
-			"Wiederholen (Strg+Y)",
+			"Rückgängig im Editor (Strg+Z)",
+			"Wiederholen im Editor (Strg+Y)",
 			"Auflösung wechseln (16x16 / 32x32)",
 			"Original Minecraft-Textur laden",
-			"Leinwand komplett leeren"
+			"Leinwand leeren (Undo möglich)"
 		};
 		int tw2 = (centerW - (shortActions.length - 1) * 3) / shortActions.length;
 		int ax = centerX;
@@ -714,21 +771,190 @@ public class EssentialsMenuScreen extends Screen {
 			if (hov) pendingTooltip = actionTooltips[i];
 			ax += tw2 + 3;
 		}
+	}
 
-		// --- RIGHT COLUMN: Color Picker, Live Preview & Pack Manager ---
+	/** Full interactive grid preview of ALL textures inside a Style-Pack BEFORE applying! */
+	private void renderStudioCenterPresetPreview(GuiGraphics g, int mouseX, int mouseY, int centerX, int centerW) {
+		if (previewingPreset == null) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			return;
+		}
+		int backW = 54;
+		UiTheme.drawButton(g, this.font, centerX, contentY, backW, 16, "← Editor",
+			UiTheme.isInside(mouseX, mouseY, centerX, contentY, backW, 16), false);
+
+		String title = "Vorschau: " + previewingPreset.name;
+		g.drawString(this.font, UiTheme.clip(this.font, title, centerW - backW - 8), centerX + backW + 6, contentY + 4, previewingPreset.primary, true);
+		g.drawString(this.font, UiTheme.clip(this.font, "Sicher: Nichts überschrieben! Wähle 1 Textur oder ganzes Set.", centerW), centerX, contentY + 19, UiTheme.textMuted(), false);
+
+		int gridTop = contentY + 31;
+		int bottomAreaH = 44;
+		int gridH = Math.max(60, contentH - 31 - bottomAreaH - 4);
+		UiTheme.drawPanel(g, centerX, gridTop, centerW, gridH, UiTheme.surfaceBg(), UiTheme.withAlpha(previewingPreset.primary, 170));
+
+		int pad = 5;
+		int tileW = 46;
+		int tileH = 48;
+		int cols = Math.max(2, (centerW - pad * 2 + 4) / (tileW + 4));
+		int actualTileW = (centerW - pad * 2 - (cols - 1) * 4) / cols;
+		int rows = (previewPresetEntries.size() + cols - 1) / cols;
+		int totalH = rows * (tileH + 4) + pad * 2;
+		int maxScroll = Math.max(0, totalH - gridH);
+		previewScroll = Math.max(0, Math.min(maxScroll, previewScroll));
+
+		g.enableScissor(centerX + 2, gridTop + 2, centerX + centerW - 2, gridTop + gridH - 2);
+		for (int i = 0; i < previewPresetEntries.size(); i++) {
+			Map.Entry<TextureTarget, int[]> entry = previewPresetEntries.get(i);
+			int col = i % cols;
+			int row = i / cols;
+			int tx = centerX + pad + col * (actualTileW + 4);
+			int ty = gridTop + pad + row * (tileH + 4) - previewScroll;
+			if (ty + tileH < gridTop || ty > gridTop + gridH) continue;
+
+			boolean sel = (i == previewSelectedItemIdx);
+			boolean hov = UiTheme.isInside(mouseX, mouseY, tx, ty, actualTileW, tileH)
+				&& mouseY >= gridTop + 2 && mouseY < gridTop + gridH - 2;
+			int bg = sel ? UiTheme.withAlpha(previewingPreset.primary, 65) : (hov ? 0xFF232F4A : 0xFF141A29);
+			int border = sel ? previewingPreset.primary : (hov ? 0xAAFFFFFF : UiTheme.borderSubtle());
+			g.fill(tx, ty, tx + actualTileW, ty + tileH, bg);
+			g.fill(tx, ty, tx + actualTileW, ty + 1, border);
+			g.fill(tx, ty + tileH - 1, tx + actualTileW, ty + tileH, border);
+			g.fill(tx, ty, tx + 1, ty + tileH, border);
+			g.fill(tx + actualTileW - 1, ty, tx + actualTileW, ty + tileH, border);
+
+			// Draw 32x32 crisp pixel art centered in tile
+			int artX = tx + (actualTileW - 32) / 2;
+			int artY = ty + 3;
+			g.fill(artX, artY, artX + 32, artY + 32, 0xFF0D111C);
+			drawPixelArt16(g, entry.getValue(), artX, artY, 2);
+
+			String itemLabel = UiTheme.clip(this.font, entry.getKey().displayName, actualTileW - 4);
+			g.drawString(this.font, itemLabel, tx + (actualTileW - this.font.width(itemLabel)) / 2, ty + 37, UiTheme.textPrimary(), false);
+			if (hov) pendingTooltip = entry.getKey().displayName + " (Klick zum Auswählen)";
+		}
+		g.disableScissor();
+
+		// Bottom safe actions
+		int actY1 = contentY + contentH - 42;
+		String selName = (previewSelectedItemIdx >= 0 && previewSelectedItemIdx < previewPresetEntries.size())
+			? previewPresetEntries.get(previewSelectedItemIdx).getKey().displayName : "Textur";
+		UiTheme.drawButton(g, this.font, centerX, actY1, centerW, 18, "Nur '" + selName + "' in Editor laden",
+			UiTheme.isInside(mouseX, mouseY, centerX, actY1, centerW, 18), false);
+
+		int actY2 = contentY + contentH - 20;
+		int half = (centerW - 4) / 2;
+		boolean newPackHov = UiTheme.isInside(mouseX, mouseY, centerX, actY2, half, 18);
+		UiTheme.drawButton(g, this.font, centerX, actY2, half, 18, "Als neues Pack", newPackHov, true);
+		if (newPackHov) pendingTooltip = "Sicher! Erstellt separates Pack 'Eganittos_" + previewingPreset.name + "' (dein Pack bleibt erhalten).";
+
+		boolean ovHov = UiTheme.isInside(mouseX, mouseY, centerX + half + 4, actY2, half, 18);
+		String ovLabel = confirmOverwriteArmed ? "WIRKLICH? (Backup)" : "Überschreiben";
+		if (confirmOverwriteArmed) {
+			// Prominent red warning button on 2nd confirmation step
+			int bx = centerX + half + 4;
+			g.fill(bx, actY2, bx + half, actY2 + 18, ovHov ? 0xFFDC2626 : 0xFFB91C1C);
+			g.fill(bx, actY2, bx + half, actY2 + 1, 0xFFFCA5A5);
+			g.fill(bx, actY2 + 17, bx + half, actY2 + 18, 0xFFFCA5A5);
+			String safe = UiTheme.clip(this.font, ovLabel, half - 6);
+			g.drawString(this.font, safe, bx + (half - this.font.width(safe)) / 2, actY2 + 5, 0xFFFFFFFF, true);
+		} else {
+			UiTheme.drawButton(g, this.font, centerX + half + 4, actY2, half, 18, ovLabel, ovHov, false);
+		}
+		if (ovHov) pendingTooltip = "Erstellt zuerst ein automatisches Backup (mit Pack-Undo rückgängig machbar).";
+	}
+
+	/** Enlarged safe visual preview of a single template before loading into canvas */
+	private void renderStudioCenterTemplatePreview(GuiGraphics g, int mouseX, int mouseY, int centerX, int centerW) {
+		if (previewingTemplate == null) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			return;
+		}
+		int backW = 54;
+		UiTheme.drawButton(g, this.font, centerX, contentY, backW, 16, "← Editor",
+			UiTheme.isInside(mouseX, mouseY, centerX, contentY, backW, 16), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Vorschau: " + previewingTemplate.name, centerW - backW - 8),
+			centerX + backW + 6, contentY + 4, UiTheme.accent(), true);
+
+		int maxArt = Math.max(64, Math.min(centerW - 24, contentH - 86));
+		int scale = Math.max(3, maxArt / 16);
+		int side = scale * 16;
+		int ax = centerX + (centerW - side) / 2;
+		int ay = contentY + 24;
+
+		UiTheme.drawPanel(g, ax - 3, ay - 3, side + 6, side + 6, 0xFF0A0D16, UiTheme.accent());
+		for (int py = 0; py < 16; py++) {
+			for (int px = 0; px < 16; px++) {
+				int checker = ((px + py) & 1) == 0 ? 0xFF202838 : 0xFF171D2A;
+				g.fill(ax + px * scale, ay + py * scale, ax + (px + 1) * scale, ay + (py + 1) * scale, checker);
+			}
+		}
+		drawPixelArt16(g, previewingTemplate.pixels16, ax, ay, scale);
+
+		g.drawCenteredString(this.font, UiTheme.clip(this.font, "Ziel im Editor: " + selectedTarget.displayName, centerW),
+			centerX + centerW / 2, ay + side + 8, UiTheme.textMuted());
+
+		int btnY = contentY + contentH - 22;
+		int loadW = (centerW - 4) * 2 / 3;
+		int cancelW = centerW - loadW - 4;
+		UiTheme.drawButton(g, this.font, centerX, btnY, loadW, 20, "In Editor laden (Undo ok)",
+			UiTheme.isInside(mouseX, mouseY, centerX, btnY, loadW, 20), true);
+		UiTheme.drawButton(g, this.font, centerX + loadW + 4, btnY, cancelW, 20, "Abbrechen",
+			UiTheme.isInside(mouseX, mouseY, centerX + loadW + 4, btnY, cancelW, 20), false);
+	}
+
+	/** Full list of automatic Pack Backups with 1-click Restore */
+	private void renderStudioCenterBackups(GuiGraphics g, int mouseX, int mouseY, int centerX, int centerW) {
+		int backW = 54;
+		UiTheme.drawButton(g, this.font, centerX, contentY, backW, 16, "← Editor",
+			UiTheme.isInside(mouseX, mouseY, centerX, contentY, backW, 16), false);
+		g.drawString(this.font, UiTheme.clip(this.font, "Auto-Backups (" + cachedBackups.size() + ")", centerW - backW - 8),
+			centerX + backW + 6, contentY + 4, UiTheme.accent(), true);
+		g.drawString(this.font, UiTheme.clip(this.font, "Vor jedem Speichern/Set wird automatisch gesichert.", centerW),
+			centerX, contentY + 19, UiTheme.textMuted(), false);
+
+		int listTop = contentY + 32;
+		int listH = contentH - 34;
+		UiTheme.drawPanel(g, centerX, listTop, centerW, listH, UiTheme.surfaceBg(), UiTheme.borderSubtle());
+
+		if (cachedBackups.isEmpty()) {
+			g.drawCenteredString(this.font, "Noch keine Backups vorhanden.", centerX + centerW / 2, listTop + 28, UiTheme.textMuted());
+			return;
+		}
+
+		int rowH = 24;
+		int maxScroll = Math.max(0, cachedBackups.size() * rowH - (listH - 8));
+		backupsScroll = Math.max(0, Math.min(maxScroll, backupsScroll));
+
+		g.enableScissor(centerX + 2, listTop + 2, centerX + centerW - 2, listTop + listH - 2);
+		for (int i = 0; i < cachedBackups.size(); i++) {
+			TexturePackManager.BackupEntry b = cachedBackups.get(i);
+			int ry = listTop + 4 + i * rowH - backupsScroll;
+			if (ry + rowH < listTop || ry > listTop + listH) continue;
+			g.fill(centerX + 5, ry, centerX + centerW - 5, ry + 21, 0xFF141B2D);
+			int restoreW = 64;
+			g.drawString(this.font, UiTheme.clip(this.font, b.displayLabel(), centerW - restoreW - 18), centerX + 9, ry + 6, UiTheme.textPrimary(), true);
+			int rx = centerX + centerW - restoreW - 8;
+			UiTheme.drawButton(g, this.font, rx, ry + 2, restoreW, 17, "Laden",
+				UiTheme.isInside(mouseX, mouseY, rx, ry + 2, restoreW, 17), i == 0);
+		}
+		g.disableScissor();
+	}
+
+	private void renderStudioRightColumn(GuiGraphics g, int mouseX, int mouseY, int rightX, int rightW) {
 		int ry = contentY;
 		int color = currentArgb();
+		int gridSize = canvas.getSize();
 
 		g.drawString(this.font, "Farbe", rightX, ry + 2, UiTheme.textPrimary(), true);
 		String hex = String.format("#%02X%02X%02X", colorR, colorG, colorB);
 		g.drawString(this.font, hex, rightX + rightW - this.font.width(hex), ry + 2, UiTheme.accent(), true);
 		ry += 13;
 
-		// Current color swatch (28x28) + live preview (32x32)
-		g.fill(rightX, ry, rightX + 28, ry + 28, 0xFF28344B);
-		g.fill(rightX + 2, ry + 2, rightX + 26, ry + 26, color);
+		// Current color swatch (26x26) + live preview (32x32)
+		g.fill(rightX, ry, rightX + 26, ry + 26, 0xFF28344B);
+		g.fill(rightX + 2, ry + 2, rightX + 24, ry + 24, color);
 
-		int prevX = rightX + 34;
+		int prevX = rightX + 32;
 		int prevSize = 32;
 		g.fill(prevX - 1, ry - 1, prevX + prevSize + 1, ry + prevSize + 1, 0xFF0A0D16);
 		int pScale = Math.max(1, prevSize / gridSize);
@@ -740,26 +966,25 @@ public class EssentialsMenuScreen extends Screen {
 				}
 			}
 		}
-		int infoX = prevX + prevSize + 6;
+		int infoX = prevX + prevSize + 5;
 		int infoMaxW = Math.max(16, rightX + rightW - infoX);
 		g.drawString(this.font, UiTheme.clip(this.font, "Live", infoMaxW), infoX, ry + 5, UiTheme.textMuted(), false);
 		g.drawString(this.font, UiTheme.clip(this.font, gridSize + "px", infoMaxW), infoX, ry + 17, UiTheme.accent(), true);
-		ry += 36;
+		ry += 35;
 
 		// RGB + Alpha sliders
 		String[] chNames = {"R", "G", "B", "A"};
 		int[] chVals = {colorR, colorG, colorB, colorA};
 		for (int i = 0; i < 4; i++) {
-			boolean hov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 12);
-			UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 12, chNames[i], chVals[i] / 255.0f, String.valueOf(chVals[i]), hov);
-			ry += 14;
+			boolean hov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 11);
+			UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 11, chNames[i], chVals[i] / 255.0f, String.valueOf(chVals[i]), hov);
+			ry += 13;
 		}
 
 		ry += 3;
-		// 16 color swatches (capped height so it NEVER overlaps packNameBox below!)
-		int packSectionTop = contentY + contentH - 76;
-		int maxSwatchH = Math.max(8, (packSectionTop - ry - 6) / 2);
-		int swSize = Math.min(13, Math.min(maxSwatchH, (rightW - 14) / 8));
+		int packSectionTop = contentY + contentH - 92;
+		int maxSwatchH = (packSectionTop - ry - 5) / 2;
+		int swSize = Math.min(12, Math.min(maxSwatchH, (rightW - 14) / 8));
 		if (swSize >= 6) {
 			for (int i = 0; i < SWATCHES.length; i++) {
 				int colIdx = i % 8;
@@ -774,16 +999,36 @@ public class EssentialsMenuScreen extends Screen {
 			}
 		}
 
-		// Pack Manager bottom section (packNameBox sits at contentY + contentH - 64)
+		// Pack Manager bottom section (packNameBox sits at contentY + contentH - 80)
 		g.drawString(this.font, "Pack-Name:", rightX, packSectionTop, UiTheme.textMuted(), false);
 
-		int saveY = contentY + contentH - 44;
-		int halfW = (rightW - 4) / 2;
-		UiTheme.drawButton(g, this.font, rightX, saveY, halfW, 16, "Speichern", UiTheme.isInside(mouseX, mouseY, rightX, saveY, halfW, 16), false);
-		UiTheme.drawButton(g, this.font, rightX + halfW + 4, saveY, halfW, 16, "ZIP", UiTheme.isInside(mouseX, mouseY, rightX + halfW + 4, saveY, halfW, 16), false);
+		// Row 1: Speichern | ZIP | Pack Aus
+		int row1Y = contentY + contentH - 61;
+		int thirdW = (rightW - 6) / 3;
+		boolean saveHov = UiTheme.isInside(mouseX, mouseY, rightX, row1Y, thirdW, 15);
+		boolean zipHov = UiTheme.isInside(mouseX, mouseY, rightX + thirdW + 3, row1Y, thirdW, 15);
+		boolean offHov = UiTheme.isInside(mouseX, mouseY, rightX + (thirdW + 3) * 2, row1Y, rightW - (thirdW + 3) * 2, 15);
+		UiTheme.drawButton(g, this.font, rightX, row1Y, thirdW, 15, "Save", saveHov, false);
+		UiTheme.drawButton(g, this.font, rightX + thirdW + 3, row1Y, thirdW, 15, "ZIP", zipHov, false);
+		UiTheme.drawButton(g, this.font, rightX + (thirdW + 3) * 2, row1Y, rightW - (thirdW + 3) * 2, 15, "Aus", offHov, false);
+		if (saveHov) pendingTooltip = "Aktuelle Textur ins Pack speichern (erstellt Auto-Backup)";
+		if (zipHov) pendingTooltip = "Aktives Pack als .zip exportieren";
+		if (offHov) pendingTooltip = "Dieses Custom-Pack in Minecraft deaktivieren";
 
-		int applyY = contentY + contentH - 24;
-		UiTheme.drawButton(g, this.font, rightX, applyY, rightW, 20, "Anwenden & Reload", UiTheme.isInside(mouseX, mouseY, rightX, applyY, rightW, 20), true);
+		// Row 2: Pack-Undo (N) | Backups
+		int row2Y = contentY + contentH - 43;
+		int halfW = (rightW - 4) / 2;
+		boolean undoHov = UiTheme.isInside(mouseX, mouseY, rightX, row2Y, halfW, 15);
+		boolean bkHov = UiTheme.isInside(mouseX, mouseY, rightX + halfW + 4, row2Y, halfW, 15);
+		UiTheme.drawButton(g, this.font, rightX, row2Y, halfW, 15, "Undo(" + cachedBackups.size() + ")", undoHov, !cachedBackups.isEmpty());
+		UiTheme.drawButton(g, this.font, rightX + halfW + 4, row2Y, halfW, 15, "Backups", bkHov, studioCenterMode == StudioCenterMode.BACKUPS);
+		if (undoHov) pendingTooltip = "Pack-Undo: Letztes automatisches Backup wiederherstellen!";
+		if (bkHov) pendingTooltip = "Alle automatischen Pack-Backups anzeigen & wiederherstellen";
+
+		// Row 3: Apply & Live-Reload
+		int applyY = contentY + contentH - 23;
+		UiTheme.drawButton(g, this.font, rightX, applyY, rightW, 19, "Anwenden & Reload",
+			UiTheme.isInside(mouseX, mouseY, rightX, applyY, rightW, 19), true);
 	}
 
 	// ==================== TAB 3: HUD EDITOR ====================
@@ -863,7 +1108,6 @@ public class EssentialsMenuScreen extends Screen {
 		}
 		g.disableScissor();
 
-		// Bottom editor bar (aligned cleanly with cmdLabelBox & cmdTextBox)
 		int labelW = Math.max(76, Math.min(115, this.contentW / 3 - 8));
 		int cmdX = this.contentX + labelW + 14;
 		UiTheme.drawPanel(g, contentX, editY, contentW, 42, UiTheme.surfaceBg(), UiTheme.accent());
@@ -879,9 +1123,8 @@ public class EssentialsMenuScreen extends Screen {
 		int rightX = contentX + leftW + 10;
 		int rightW = contentW - leftW - 10;
 
-		// Left: Keybinds (two-sided layout: action name left, key badge right — NEVER overlaps!)
 		g.drawString(this.font, UiTheme.clip(this.font, "Tastenbelegungen", leftW), contentX, contentY + 2, UiTheme.textPrimary(), true);
-		String hint = activeKeybind != null ? "§eTaste/Maus drücken (ESC=Aus)" : "Klick zum Ändern";
+		String hint = activeKeybind != null ? "Taste/Maus drücken (ESC=Aus)" : "Klick zum Ändern";
 		g.drawString(this.font, UiTheme.clip(this.font, hint, leftW), contentX, contentY + 13, activeKeybind != null ? 0xFFFACC15 : UiTheme.textMuted(), false);
 
 		KeyMapping[] bindings = getAllKeyMappings();
@@ -935,7 +1178,6 @@ public class EssentialsMenuScreen extends Screen {
 		}
 		g.disableScissor();
 
-		// Right: Accent Color, Opacity, HUD options, Companion Mods
 		int ry = contentY + 2;
 		g.drawString(this.font, "Akzentfarbe", rightX, ry, UiTheme.textPrimary(), true);
 		ry += 13;
@@ -959,13 +1201,11 @@ public class EssentialsMenuScreen extends Screen {
 		}
 		ry += 44;
 
-		// Opacity slider
 		float normOp = (cfg.menuOpacity - 0.55f) / 0.45f;
 		boolean opHov = UiTheme.isInside(mouseX, mouseY, rightX, ry, rightW, 17);
 		UiTheme.drawSlider(g, this.font, rightX, ry, rightW, 17, "Deckkraft", normOp, Math.round(cfg.menuOpacity * 100) + "%", opHov);
 		ry += 21;
 
-		// HUD toggles side by side to save vertical space
 		int halfR = (rightW - 4) / 2;
 		UiTheme.drawButton(g, this.font, rightX, ry, halfR, 17, "HUD-BG: " + (cfg.hudBackground ? "AN" : "AUS"),
 			UiTheme.isInside(mouseX, mouseY, rightX, ry, halfR, 17), cfg.hudBackground);
@@ -973,7 +1213,6 @@ public class EssentialsMenuScreen extends Screen {
 			UiTheme.isInside(mouseX, mouseY, rightX + halfR + 4, ry, halfR, 17), cfg.hudShadow);
 		ry += 24;
 
-		// Companion Mods panel (clipped to remaining height!)
 		int availH = (contentY + contentH) - ry;
 		if (availH >= 36) {
 			g.drawString(this.font, UiTheme.clip(this.font, "Begleit-Mods", rightW), rightX, ry, UiTheme.textPrimary(), true);
@@ -1030,12 +1269,13 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Sidebar tabs
 		int tabY = winY + 42;
 		for (MainTab tab : MainTab.values()) {
 			if (UiTheme.isInside(mx, my, winX + 6, tabY, sidebarW - 12, 22)) {
 				this.activeTab = tab;
 				this.activeKeybind = null;
+				this.confirmOverwriteArmed = false;
+				if (tab == MainTab.STUDIO) refreshBackupList();
 				updateWidgetVisibility();
 				return true;
 			}
@@ -1114,12 +1354,14 @@ public class EssentialsMenuScreen extends Screen {
 		int rightX = getStudioRightX();
 		int rightW = getStudioRightW();
 
+		// Subtabs
 		int subW = (leftW - 4) / 3;
 		int sx = leftX;
 		for (StudioSubTab st : StudioSubTab.values()) {
 			if (UiTheme.isInside(mx, my, sx, contentY, subW, 16)) {
 				this.studioSubTab = st;
 				this.studioListScroll = 0;
+				this.confirmOverwriteArmed = false;
 				if (st == StudioSubTab.IMPORTS) refreshImportList();
 				return true;
 			}
@@ -1129,7 +1371,9 @@ public class EssentialsMenuScreen extends Screen {
 		int listTop = contentY + 20;
 		int listH = contentH - 22;
 
+		// LEFT COLUMN clicks
 		if (UiTheme.isInside(mx, my, leftX, listTop, leftW, listH)) {
+			this.confirmOverwriteArmed = false;
 			if (studioSubTab == StudioSubTab.TARGETS) {
 				if (UiTheme.isInside(mx, my, leftX + 4, listTop + 4, leftW - 8, 16)) {
 					TextureTarget.Category[] vals = TextureTarget.Category.values();
@@ -1156,13 +1400,8 @@ public class EssentialsMenuScreen extends Screen {
 						continue;
 					}
 					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 24)) {
-						try {
-							TexturePackManager.applyCompletePreset(p);
-							loadTargetIntoCanvas(selectedTarget);
-							showToast("Style-Pack '" + p.name + "' geladen! Klicke 'Anwenden & Reload'.", UiTheme.success());
-						} catch (Exception e) {
-							showToast("Fehler beim Anwenden des Style-Packs!", UiTheme.danger());
-						}
+						// SAFE: Opens visual preview ONLY — NEVER overwrites on click!
+						openPresetPreview(p);
 						return true;
 					}
 					ry += 28;
@@ -1174,12 +1413,12 @@ public class EssentialsMenuScreen extends Screen {
 						&& !st.categoryHint.toLowerCase().contains(searchQuery.toLowerCase())) {
 						continue;
 					}
-					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 18)) {
-						canvas.loadPixels(16, st.pixels16);
-						showToast("Vorlage '" + st.name + "' geladen!", UiTheme.accent());
+					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 20)) {
+						// SAFE: Opens enlarged visual preview ONLY!
+						openTemplatePreview(st);
 						return true;
 					}
-					ry += 20;
+					ry += 22;
 				}
 			} else {
 				int btnY = listTop + 4;
@@ -1199,8 +1438,9 @@ public class EssentialsMenuScreen extends Screen {
 					int ry = itemsTop + i * 18 - studioListScroll;
 					if (UiTheme.isInside(mx, my, leftX + 4, ry, leftW - 8, 16) && my >= itemsTop) {
 						Path p = cachedImportFiles.get(i);
+						this.studioCenterMode = StudioCenterMode.EDITOR;
 						if (canvas.loadFromPngFile(p)) {
-							showToast("Importiert: " + p.getFileName(), UiTheme.success());
+							showToast("Importiert (Strg+Z = Undo): " + p.getFileName(), UiTheme.success());
 						} else {
 							showToast("Konnte PNG nicht lesen!", UiTheme.danger());
 						}
@@ -1211,7 +1451,22 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Pixel Canvas click
+		// CENTER COLUMN clicks
+		if (mx >= centerX && mx < centerX + centerW) {
+			return switch (studioCenterMode) {
+				case EDITOR -> handleStudioCenterEditorClick(mx, my, button, centerX, centerW);
+				case PRESET_PREVIEW -> handleStudioPresetPreviewClick(mx, my, centerX, centerW);
+				case TEMPLATE_PREVIEW -> handleStudioTemplatePreviewClick(mx, my, centerX, centerW);
+				case BACKUPS -> handleStudioBackupsClick(mx, my, centerX, centerW);
+			};
+		}
+
+		// RIGHT COLUMN clicks
+		this.confirmOverwriteArmed = false;
+		return handleStudioRightClick(mx, my, rightX, rightW);
+	}
+
+	private boolean handleStudioCenterEditorClick(double mx, double my, int button, int centerX, int centerW) {
 		int[] rect = getCanvasRect();
 		int crx = rect[0], cry = rect[1], cside = rect[2], cell = rect[3];
 		if (UiTheme.isInside(mx, my, crx, cry, cside, cside)) {
@@ -1248,7 +1503,6 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// Tools Row 1
 		int toolY1 = cry + cside + 7;
 		TextureCanvas.Tool[] tools = TextureCanvas.Tool.values();
 		int tw1 = (centerW - (tools.length - 1) * 3) / tools.length;
@@ -1261,7 +1515,6 @@ public class EssentialsMenuScreen extends Screen {
 			tx += tw1 + 3;
 		}
 
-		// Tools Row 2
 		int toolY2 = toolY1 + 20;
 		int tw2 = (centerW - 5 * 3) / 6;
 		int ax = centerX;
@@ -1274,7 +1527,7 @@ public class EssentialsMenuScreen extends Screen {
 					case 3 -> canvas.resize(canvas.getSize() == 16 ? 32 : 16);
 					case 4 -> {
 						canvas.loadFromMinecraftResource(selectedTarget.toIdentifier());
-						showToast("Original-Textur geladen.", UiTheme.accent());
+						showToast("Original-Textur geladen (Strg+Z = Undo).", UiTheme.accent());
 					}
 					case 5 -> canvas.clear();
 				}
@@ -1282,23 +1535,162 @@ public class EssentialsMenuScreen extends Screen {
 			}
 			ax += tw2 + 3;
 		}
+		return false;
+	}
 
-		// Right: RGB / Alpha sliders
-		int ry = contentY + 49;
+	private boolean handleStudioPresetPreviewClick(double mx, double my, int centerX, int centerW) {
+		if (previewingPreset == null) return false;
+
+		if (UiTheme.isInside(mx, my, centerX, contentY, 54, 16)) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			confirmOverwriteArmed = false;
+			return true;
+		}
+
+		// Click on grid tiles to select single texture
+		int gridTop = contentY + 31;
+		int gridH = Math.max(60, contentH - 31 - 44 - 4);
+		if (UiTheme.isInside(mx, my, centerX, gridTop, centerW, gridH)) {
+			int pad = 5;
+			int tileW = 46;
+			int tileH = 48;
+			int cols = Math.max(2, (centerW - pad * 2 + 4) / (tileW + 4));
+			int actualTileW = (centerW - pad * 2 - (cols - 1) * 4) / cols;
+			for (int i = 0; i < previewPresetEntries.size(); i++) {
+				int tx = centerX + pad + (i % cols) * (actualTileW + 4);
+				int ty = gridTop + pad + (i / cols) * (tileH + 4) - previewScroll;
+				if (UiTheme.isInside(mx, my, tx, ty, actualTileW, tileH)) {
+					previewSelectedItemIdx = i;
+					confirmOverwriteArmed = false;
+					return true;
+				}
+			}
+			return true;
+		}
+
+		// Load ONLY selected single texture into canvas (completely safe + undoable!)
+		int actY1 = contentY + contentH - 42;
+		if (UiTheme.isInside(mx, my, centerX, actY1, centerW, 18)) {
+			if (previewSelectedItemIdx >= 0 && previewSelectedItemIdx < previewPresetEntries.size()) {
+				Map.Entry<TextureTarget, int[]> entry = previewPresetEntries.get(previewSelectedItemIdx);
+				this.selectedTarget = entry.getKey();
+				canvas.loadPixels(16, entry.getValue());
+				studioCenterMode = StudioCenterMode.EDITOR;
+				confirmOverwriteArmed = false;
+				showToast("'" + entry.getKey().displayName + "' in Editor geladen (noch nicht gespeichert, Strg+Z = Undo).", UiTheme.accent());
+			}
+			return true;
+		}
+
+		// Save as NEW separate pack (100% safe!)
+		int actY2 = contentY + contentH - 20;
+		int half = (centerW - 4) / 2;
+		if (UiTheme.isInside(mx, my, centerX, actY2, half, 18)) {
+			try {
+				String newPack = TexturePackManager.savePresetAsNewPack(previewingPreset);
+				TexturePackManager.activateAndReloadPackByName(newPack);
+				confirmOverwriteArmed = false;
+				studioCenterMode = StudioCenterMode.EDITOR;
+				showToast("Neues Pack '" + newPack + "' erstellt! Dein eigenes Pack blieb unberührt.", UiTheme.success());
+			} catch (Exception e) {
+				showToast("Fehler beim Erstellen des neuen Packs!", UiTheme.danger());
+			}
+			return true;
+		}
+
+		// Overwrite active pack — REQUIRES 2-STEP CONFIRMATION + AUTO-BACKUP!
+		if (UiTheme.isInside(mx, my, centerX + half + 4, actY2, half, 18)) {
+			if (!confirmOverwriteArmed) {
+				confirmOverwriteArmed = true;
+				showToast("Achtung: Nochmal klicken zum Überschreiben (Backup wird automatisch erstellt).", 0xFFFACC15);
+			} else {
+				try {
+					TexturePackManager.applyCompletePresetWithBackup(previewingPreset);
+					refreshBackupList();
+					loadTargetIntoCanvas(selectedTarget);
+					TexturePackManager.activateAndReloadPack();
+					confirmOverwriteArmed = false;
+					showToast("Style-Pack angewendet! Mit 'Undo(" + cachedBackups.size() + ")' jederzeit rückgängig.", UiTheme.success());
+				} catch (Exception e) {
+					showToast("Fehler beim Anwenden!", UiTheme.danger());
+				}
+			}
+			return true;
+		}
+
+		return false;
+	}
+
+	private boolean handleStudioTemplatePreviewClick(double mx, double my, int centerX, int centerW) {
+		if (previewingTemplate == null) return false;
+
+		if (UiTheme.isInside(mx, my, centerX, contentY, 54, 16)) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			return true;
+		}
+
+		int btnY = contentY + contentH - 22;
+		int loadW = (centerW - 4) * 2 / 3;
+		int cancelW = centerW - loadW - 4;
+		if (UiTheme.isInside(mx, my, centerX, btnY, loadW, 20)) {
+			canvas.loadPixels(16, previewingTemplate.pixels16);
+			studioCenterMode = StudioCenterMode.EDITOR;
+			showToast("Vorlage im Editor geladen (Strg+Z = Undo). Erst 'Save' speichert ins Pack.", UiTheme.success());
+			return true;
+		}
+		if (UiTheme.isInside(mx, my, centerX + loadW + 4, btnY, cancelW, 20)) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			return true;
+		}
+		return false;
+	}
+
+	private boolean handleStudioBackupsClick(double mx, double my, int centerX, int centerW) {
+		if (UiTheme.isInside(mx, my, centerX, contentY, 54, 16)) {
+			studioCenterMode = StudioCenterMode.EDITOR;
+			return true;
+		}
+		int listTop = contentY + 32;
+		int listH = contentH - 34;
+		if (!UiTheme.isInside(mx, my, centerX, listTop, centerW, listH)) return false;
+
+		int rowH = 24;
+		int restoreW = 64;
+		int rx = centerX + centerW - restoreW - 8;
+		for (int i = 0; i < cachedBackups.size(); i++) {
+			int ry = listTop + 4 + i * rowH - backupsScroll;
+			if (UiTheme.isInside(mx, my, rx, ry + 2, restoreW, 17)) {
+				TexturePackManager.BackupEntry entry = cachedBackups.get(i);
+				if (TexturePackManager.restoreBackup(entry.folder())) {
+					refreshBackupList();
+					loadTargetIntoCanvas(selectedTarget);
+					showToast("Backup wiederhergestellt & neu geladen!", UiTheme.success());
+				} else {
+					showToast("Konnte Backup nicht laden!", UiTheme.danger());
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private boolean handleStudioRightClick(double mx, double my, int rightX, int rightW) {
+		// RGB / Alpha sliders
+		int ry = contentY + 48;
 		for (int i = 0; i < 4; i++) {
-			if (UiTheme.isInside(mx, my, rightX, ry, rightW, 12)) {
+			if (UiTheme.isInside(mx, my, rightX, ry, rightW, 11)) {
 				draggingColorSlider = i;
 				updateColorSlider(i, mx, rightX, rightW);
 				return true;
 			}
-			ry += 14;
+			ry += 13;
 		}
 
-		// Right: Swatches
+		// Swatches
 		ry += 3;
-		int packSectionTop = contentY + contentH - 76;
-		int maxSwatchH = Math.max(8, (packSectionTop - ry - 6) / 2);
-		int swSize = Math.min(13, Math.min(maxSwatchH, (rightW - 14) / 8));
+		int packSectionTop = contentY + contentH - 92;
+		int maxSwatchH = (packSectionTop - ry - 5) / 2;
+		int swSize = Math.min(12, Math.min(maxSwatchH, (rightW - 14) / 8));
 		if (swSize >= 6) {
 			for (int i = 0; i < SWATCHES.length; i++) {
 				int swx = rightX + (i % 8) * (swSize + 2);
@@ -1310,33 +1702,66 @@ public class EssentialsMenuScreen extends Screen {
 			}
 		}
 
-		// Right: Pack actions
-		int saveY = contentY + contentH - 44;
-		int halfW = (rightW - 4) / 2;
-		if (UiTheme.isInside(mx, my, rightX, saveY, halfW, 16)) {
+		// Row 1: Save | ZIP | Aus
+		int row1Y = contentY + contentH - 61;
+		int thirdW = (rightW - 6) / 3;
+		if (UiTheme.isInside(mx, my, rightX, row1Y, thirdW, 15)) {
 			try {
 				TexturePackManager.saveCanvasToActivePack(selectedTarget, canvas);
-				showToast("Gespeichert: " + selectedTarget.displayName, UiTheme.success());
+				refreshBackupList();
+				showToast("Gespeichert (Backup erstellt): " + selectedTarget.displayName, UiTheme.success());
 			} catch (Exception e) {
 				showToast("Speichern fehlgeschlagen!", UiTheme.danger());
 			}
 			return true;
 		}
-		if (UiTheme.isInside(mx, my, rightX + halfW + 4, saveY, halfW, 16)) {
+		if (UiTheme.isInside(mx, my, rightX + thirdW + 3, row1Y, thirdW, 15)) {
 			try {
 				if (canvas.isDirty()) TexturePackManager.saveCanvasToActivePack(selectedTarget, canvas);
 				Path zip = TexturePackManager.exportActivePackAsZip();
+				refreshBackupList();
 				showToast("ZIP exportiert: " + zip.getFileName(), UiTheme.success());
 			} catch (Exception e) {
 				showToast("ZIP-Export fehlgeschlagen!", UiTheme.danger());
 			}
 			return true;
 		}
+		if (UiTheme.isInside(mx, my, rightX + (thirdW + 3) * 2, row1Y, rightW - (thirdW + 3) * 2, 15)) {
+			if (TexturePackManager.deactivateActivePack()) {
+				showToast("Custom-Pack deaktiviert! Andere Packs sind wieder aktiv.", UiTheme.accent());
+			} else {
+				showToast("Pack war nicht aktiviert.", UiTheme.textMuted());
+			}
+			return true;
+		}
 
-		int applyY = contentY + contentH - 24;
-		if (UiTheme.isInside(mx, my, rightX, applyY, rightW, 20)) {
+		// Row 2: Pack-Undo | Backups
+		int row2Y = contentY + contentH - 43;
+		int halfW = (rightW - 4) / 2;
+		if (UiTheme.isInside(mx, my, rightX, row2Y, halfW, 15)) {
+			if (TexturePackManager.restoreLatestBackup()) {
+				refreshBackupList();
+				loadTargetIntoCanvas(selectedTarget);
+				showToast("Pack-Undo erfolgreich! Vorheriger Stand wiederhergestellt.", UiTheme.success());
+			} else {
+				showToast("Kein Pack-Backup zum Rückgängigmachen vorhanden.", 0xFFFACC15);
+			}
+			return true;
+		}
+		if (UiTheme.isInside(mx, my, rightX + halfW + 4, row2Y, halfW, 15)) {
+			refreshBackupList();
+			this.backupsScroll = 0;
+			this.studioCenterMode = (this.studioCenterMode == StudioCenterMode.BACKUPS)
+				? StudioCenterMode.EDITOR : StudioCenterMode.BACKUPS;
+			return true;
+		}
+
+		// Row 3: Apply & Live-Reload
+		int applyY = contentY + contentH - 23;
+		if (UiTheme.isInside(mx, my, rightX, applyY, rightW, 19)) {
 			try {
 				if (canvas.isDirty()) TexturePackManager.saveCanvasToActivePack(selectedTarget, canvas);
+				refreshBackupList();
 				boolean ok = TexturePackManager.activateAndReloadPack();
 				if (ok) {
 					showToast("Pack aktiviert & Texturen neu geladen!", UiTheme.success());
@@ -1455,7 +1880,6 @@ public class EssentialsMenuScreen extends Screen {
 			}
 		}
 
-		// Theme accent swatches
 		int ry = contentY + 15;
 		EssentialsConfig.ThemeAccent[] themes = EssentialsConfig.ThemeAccent.values();
 		int tw = (rightW - 8) / 3;
@@ -1471,7 +1895,6 @@ public class EssentialsMenuScreen extends Screen {
 			}
 		}
 
-		// Opacity slider
 		int opY = ry + 44;
 		if (UiTheme.isInside(mx, my, rightX, opY, rightW, 17)) {
 			draggingOpacity = true;
@@ -1479,7 +1902,6 @@ public class EssentialsMenuScreen extends Screen {
 			return true;
 		}
 
-		// HUD background & shadow toggles
 		int halfR = (rightW - 4) / 2;
 		if (UiTheme.isInside(mx, my, rightX, opY + 21, halfR, 17)) {
 			cfg.hudBackground = !cfg.hudBackground;
@@ -1511,7 +1933,7 @@ public class EssentialsMenuScreen extends Screen {
 				updateColorSlider(draggingColorSlider, mx, getStudioRightX(), getStudioRightW());
 				return true;
 			}
-			if (paintingCanvas) {
+			if (paintingCanvas && studioCenterMode == StudioCenterMode.EDITOR) {
 				int[] rect = getCanvasRect();
 				if (UiTheme.isInside(mx, my, rect[0], rect[1], rect[2], rect[2])) {
 					int px = Math.min(canvas.getSize() - 1, Math.max(0, (int) ((mx - rect[0]) / rect[3])));
@@ -1536,7 +1958,8 @@ public class EssentialsMenuScreen extends Screen {
 
 	@Override
 	public boolean mouseReleased(MouseButtonEvent event) {
-		if (activeTab == MainTab.STUDIO && activeTool == TextureCanvas.Tool.LINE && lineStartX >= 0) {
+		if (activeTab == MainTab.STUDIO && studioCenterMode == StudioCenterMode.EDITOR
+			&& activeTool == TextureCanvas.Tool.LINE && lineStartX >= 0) {
 			int[] rect = getCanvasRect();
 			if (UiTheme.isInside(event.x(), event.y(), rect[0], rect[1], rect[2], rect[2])) {
 				int ex = Math.min(canvas.getSize() - 1, Math.max(0, (int) ((event.x() - rect[0]) / rect[3])));
@@ -1559,9 +1982,21 @@ public class EssentialsMenuScreen extends Screen {
 			moduleScroll = Math.max(0, moduleScroll + delta);
 			return true;
 		}
-		if (activeTab == MainTab.STUDIO && mouseX < getStudioCenterX()) {
-			studioListScroll = Math.max(0, studioListScroll + delta);
-			return true;
+		if (activeTab == MainTab.STUDIO) {
+			if (mouseX < getStudioCenterX()) {
+				studioListScroll = Math.max(0, studioListScroll + delta);
+				return true;
+			}
+			if (mouseX >= getStudioCenterX() && mouseX < getStudioRightX()) {
+				if (studioCenterMode == StudioCenterMode.PRESET_PREVIEW) {
+					previewScroll = Math.max(0, previewScroll + delta);
+					return true;
+				}
+				if (studioCenterMode == StudioCenterMode.BACKUPS) {
+					backupsScroll = Math.max(0, backupsScroll + delta);
+					return true;
+				}
+			}
 		}
 		if (activeTab == MainTab.COMMANDS) {
 			cmdScroll = Math.max(0, cmdScroll + delta);
@@ -1590,7 +2025,7 @@ public class EssentialsMenuScreen extends Screen {
 			|| (cmdLabelBox != null && cmdLabelBox.isFocused())
 			|| (cmdTextBox != null && cmdTextBox.isFocused());
 
-		if (!anyBoxFocused && activeTab == MainTab.STUDIO && event.hasControlDown()) {
+		if (!anyBoxFocused && activeTab == MainTab.STUDIO && studioCenterMode == StudioCenterMode.EDITOR && event.hasControlDown()) {
 			if (event.key() == GLFW.GLFW_KEY_Z) {
 				canvas.undo();
 				return true;
@@ -1613,9 +2048,10 @@ public class EssentialsMenuScreen extends Screen {
 					TexturePackManager.copyExternalPngToImports(p);
 					refreshImportList();
 					this.activeTab = MainTab.STUDIO;
+					this.studioCenterMode = StudioCenterMode.EDITOR;
 					updateWidgetVisibility();
 					if (canvas.loadFromPngFile(p)) {
-						showToast("PNG geladen: " + p.getFileName(), UiTheme.success());
+						showToast("PNG geladen (Strg+Z = Undo): " + p.getFileName(), UiTheme.success());
 					}
 					return;
 				} catch (Exception e) {
